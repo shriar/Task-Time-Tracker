@@ -31,10 +31,18 @@ struct Columns {
     action_w: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LiveState {
+    Running,
+    Paused,
+}
+
 #[derive(Clone, Copy)]
 enum RowAction {
     Complete,
     Start,
+    Pause,
+    Resume,
     Stop,
 }
 
@@ -43,7 +51,8 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
     let p = app.palette.clone();
     let now = now_ts();
     let day = today();
-    let running = app.running_task_id();
+    let active_id = app.active_task_id();
+    let paused = active_id.is_some() && app.paused_task_id() == active_id;
 
     ui.horizontal(|ui| {
         ui.heading("Track");
@@ -87,8 +96,8 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
         return;
     }
 
-    if let Some(id) = running {
-        running_banner(app, ui, &p, id, now);
+    if let Some(id) = active_id {
+        running_banner(app, ui, &p, id, now, paused);
         ui.add_space(10.0);
     }
 
@@ -116,10 +125,17 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                     for (idx, task) in tops.iter().enumerate() {
                         let secs = app.combined_secs_on_day(task.id, day, now);
                         let avg = app.combined_avg_per_day(task.id, now);
-                        let stat = if running == Some(task.id) {
+                        let live = active_id.filter(|id| *id == task.id).map(|_| {
+                            if paused {
+                                LiveState::Paused
+                            } else {
+                                LiveState::Running
+                            }
+                        });
+                        let stat = if live.is_some() {
                             format!(
                                 "{} today · avg {}",
-                                format_hms(app.running_secs(now).unwrap_or(0)),
+                                format_hms(app.active_secs(now).unwrap_or(0)),
                                 format_hm(avg)
                             )
                         } else {
@@ -136,13 +152,20 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                             secs as f32 / max_today as f32,
                             p.task_color(task.id),
                             &stat,
-                            running,
+                            live,
                         );
 
                         for sub in app.subtasks(task.id) {
                             let secs = app.task_secs_on_day(sub.id, day, now);
-                            let stat = if running == Some(sub.id) {
-                                format!("{} today", format_hms(app.running_secs(now).unwrap_or(0)))
+                            let live = active_id.filter(|id| *id == sub.id).map(|_| {
+                                if paused {
+                                    LiveState::Paused
+                                } else {
+                                    LiveState::Running
+                                }
+                            });
+                            let stat = if live.is_some() {
+                                format!("{} today", format_hms(app.active_secs(now).unwrap_or(0)))
                             } else {
                                 format!("{} today", format_hm(secs))
                             };
@@ -157,7 +180,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                                 secs as f32 / max_today as f32,
                                 p.task_color(sub.id),
                                 &stat,
-                                running,
+                                live,
                             );
                         }
 
@@ -187,13 +210,23 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
         });
 }
 
-fn running_banner(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, id: u64, now: i64) {
+fn running_banner(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, id: u64, now: i64, paused: bool) {
     let name = app.task_name(id);
-    let secs = app.running_secs(now).unwrap_or(0);
+    let secs = app.active_secs(now).unwrap_or(0);
     let scale = p.text_scale;
+    let fill = if paused {
+        p.mix(p.card(), p.track, 0.32)
+    } else {
+        p.soft_accent()
+    };
+    let stroke = if paused {
+        p.border()
+    } else {
+        p.mix(p.card(), p.accent, 0.32)
+    };
     egui::Frame::new()
-        .fill(p.soft_accent())
-        .stroke(egui::Stroke::new(1.0, p.mix(p.card(), p.accent, 0.32)))
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke))
         .corner_radius(egui::CornerRadius::same(12))
         .inner_margin(egui::Margin {
             left: 14,
@@ -206,11 +239,19 @@ fn running_banner(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, id: u64, now: 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                ui.painter().circle_filled(dot.center(), 4.0, p.accent);
-                crate::ui_kit::accent_tag(ui, p, "Now tracking");
+                ui.painter().circle_filled(
+                    dot.center(),
+                    4.0,
+                    if paused { p.faint } else { p.accent },
+                );
+                if paused {
+                    crate::ui_kit::muted_tag(ui, p, "Paused");
+                } else {
+                    crate::ui_kit::accent_tag(ui, p, "Now tracking");
+                }
                 ui.label(RichText::new(name).strong().color(p.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     if styled_button(
                         ui,
                         p,
@@ -224,11 +265,30 @@ fn running_banner(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, id: u64, now: 
                     {
                         app.stop_running();
                     }
+                    let toggle_label = if paused { "Resume" } else { "Pause" };
+                    let toggle_w = if paused { 66.0 } else { 62.0 };
+                    if styled_button(
+                        ui,
+                        p,
+                        toggle_label,
+                        toggle_w,
+                        26.0,
+                        egui::vec2(10.0, 2.0),
+                        Kind::SoftAccent,
+                    )
+                    .clicked()
+                    {
+                        if paused {
+                            app.resume_running();
+                        } else {
+                            app.pause_running();
+                        }
+                    }
                     ui.label(
                         RichText::new(format_hms(secs))
                             .size(19.0 * scale)
                             .strong()
-                            .color(p.accent),
+                            .color(if paused { p.dim } else { p.accent }),
                     );
                 });
             });
@@ -297,7 +357,8 @@ fn columns(app: &TrackerApp, ui: &Ui, tops: &[Task]) -> Columns {
     }
 
     let stats_reserve = (250.0 * scale).max(180.0);
-    let actions_w = action_w * 2.0 + ACTION_GAP;
+    // Three slots (complete, stop, pause/resume) so live rows never shift stats.
+    let actions_w = action_w * 3.0 + ACTION_GAP * 2.0;
     let max_name_w =
         (ui.available_width() - bar_w - STAT_GAP - stats_reserve - actions_w - RIGHT_GAP).max(80.0);
     let name_w = (widest + NAME_GAP).min(max_name_w).max(60.0);
@@ -322,7 +383,7 @@ fn row(
     frac: f32,
     color: egui::Color32,
     stat: &str,
-    running: Option<u64>,
+    live: Option<LiveState>,
 ) {
     let mut clicked: Option<RowAction> = None;
     let resp = ui.horizontal(|ui| {
@@ -353,12 +414,11 @@ fn row(
         );
         progress_bar(ui, frac, color, p.soft_track(), cols.bar_w);
         ui.add_space(STAT_GAP);
-        let live = running == Some(id);
         let mut stat_text = RichText::new(stat).size(p.small());
-        if live {
-            stat_text = stat_text.strong().color(p.accent);
-        } else {
-            stat_text = stat_text.color(p.dim);
+        match live {
+            Some(LiveState::Running) => stat_text = stat_text.strong().color(p.accent),
+            Some(LiveState::Paused) => stat_text = stat_text.strong().color(p.dim),
+            None => stat_text = stat_text.color(p.dim),
         }
         ui.label(stat_text);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -374,13 +434,68 @@ fn row(
             ) {
                 clicked = Some(RowAction::Complete);
             }
-            let (icon, tip, kind, action) = if live {
-                ("■", "Stop", Kind::SoftAccent, RowAction::Stop)
-            } else {
-                ("▶", "Start", Kind::AccentGhost, RowAction::Start)
-            };
-            if icon_action(ui, p, icon, tip, cols.action_w, cols.row_h, kind) {
-                clicked = Some(action);
+            match live {
+                Some(LiveState::Running) => {
+                    if icon_action(
+                        ui,
+                        p,
+                        "■",
+                        "Stop timer",
+                        cols.action_w,
+                        cols.row_h,
+                        Kind::SoftAccent,
+                    ) {
+                        clicked = Some(RowAction::Stop);
+                    }
+                    if icon_action(
+                        ui,
+                        p,
+                        "⏸",
+                        "Pause timer",
+                        cols.action_w,
+                        cols.row_h,
+                        Kind::SoftAccent,
+                    ) {
+                        clicked = Some(RowAction::Pause);
+                    }
+                }
+                Some(LiveState::Paused) => {
+                    if icon_action(
+                        ui,
+                        p,
+                        "■",
+                        "Stop timer",
+                        cols.action_w,
+                        cols.row_h,
+                        Kind::SoftAccent,
+                    ) {
+                        clicked = Some(RowAction::Stop);
+                    }
+                    if icon_action(
+                        ui,
+                        p,
+                        "▶",
+                        "Resume timer",
+                        cols.action_w,
+                        cols.row_h,
+                        Kind::SoftAccent,
+                    ) {
+                        clicked = Some(RowAction::Resume);
+                    }
+                }
+                None => {
+                    if icon_action(
+                        ui,
+                        p,
+                        "▶",
+                        "Start",
+                        cols.action_w,
+                        cols.row_h,
+                        Kind::AccentGhost,
+                    ) {
+                        clicked = Some(RowAction::Start);
+                    }
+                }
             }
         });
     });
@@ -388,6 +503,12 @@ fn row(
     match clicked {
         Some(RowAction::Complete) => app.complete_task(id),
         Some(RowAction::Start) => app.start(id),
+        Some(RowAction::Pause) => {
+            app.pause_running();
+        }
+        Some(RowAction::Resume) => {
+            app.resume_running();
+        }
         Some(RowAction::Stop) => app.stop_running(),
         None => {}
     }

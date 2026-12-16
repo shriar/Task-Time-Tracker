@@ -339,6 +339,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
 fn entry_time_range(entry: &TimeEntry) -> String {
     let start = format_clock(entry.start);
     match entry.end {
+        None if entry.is_paused() => format!("{start} – paused"),
         None => format!("{start} – now"),
         Some(end) => {
             let end_clock = format_clock(end);
@@ -464,7 +465,9 @@ fn entries_card(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, entries: &[TimeE
 
             ui.spacing_mut().item_spacing.y = 4.0;
             for entry in &sorted {
+                let active = entry.is_active();
                 let running = entry.is_running();
+                let paused = entry.is_paused();
                 let task = app.db.tasks.iter().find(|t| t.id == entry.task_id);
                 let (label, is_sub, archived) = match task {
                     Some(t) => {
@@ -481,7 +484,7 @@ fn entries_card(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, entries: &[TimeE
                 };
                 let color = p.task_color(entry.task_id);
                 let range = entry_time_range(entry);
-                let duration = if running {
+                let duration = if active {
                     format_hms(entry.duration_secs(now))
                 } else {
                     format_hm(entry.duration_secs(now))
@@ -513,6 +516,9 @@ fn entries_card(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, entries: &[TimeE
                             if running {
                                 ui.add_space(6.0);
                                 accent_tag(ui, p, "running");
+                            } else if paused {
+                                ui.add_space(6.0);
+                                muted_tag(ui, p, "paused");
                             }
                         },
                     );

@@ -1,9 +1,10 @@
 //! Runtime state for the Omarchy bar timer widget, plus shared paths.
 //!
 //! The bar widget runs inside the Quickshell process, so the app publishes a
-//! tiny JSON file in the user's runtime directory. A running timer is fully
-//! described by its start time, so the file only changes on start/stop/rename,
-//! and the widget ticks locally from `startedAt`.
+//! tiny JSON file in the user's runtime directory. `elapsedSecs` is the time
+//! already counted when the state was written and `startedAt` anchors the
+//! current live segment, so the widget ticks locally and freezes when paused.
+//! The file only changes on start/pause/resume/stop/rename.
 
 use std::env;
 use std::fs;
@@ -14,37 +15,68 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub const SCHEMA: u32 = 2;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BarState {
     pub schema: u32,
+    /// True whenever a timer is active (running or paused).
     pub running: bool,
+    /// True while the active timer is frozen.
+    #[serde(default)]
+    pub paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<u64>,
+    /// Live segment anchor (for running timers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
+    /// Time already elapsed at `started_at` (or frozen while paused).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_secs: Option<i64>,
 }
 
 impl BarState {
     pub fn idle() -> Self {
         Self {
-            schema: 1,
+            schema: SCHEMA,
             running: false,
+            paused: false,
             task: None,
             task_id: None,
             started_at: None,
+            elapsed_secs: None,
         }
     }
 
-    pub fn running(task: String, task_id: u64, started_at: i64) -> Self {
+    pub fn running_with_elapsed(
+        task: String,
+        task_id: u64,
+        started_at: i64,
+        elapsed_secs: i64,
+    ) -> Self {
         Self {
-            schema: 1,
+            schema: SCHEMA,
             running: true,
+            paused: false,
             task: Some(task),
             task_id: Some(task_id),
             started_at: Some(started_at),
+            elapsed_secs: Some(elapsed_secs.max(0)),
+        }
+    }
+
+    pub fn paused(task: String, task_id: u64, elapsed_secs: i64) -> Self {
+        Self {
+            schema: SCHEMA,
+            running: true,
+            paused: true,
+            task: Some(task),
+            task_id: Some(task_id),
+            started_at: None,
+            elapsed_secs: Some(elapsed_secs.max(0)),
         }
     }
 }
@@ -109,12 +141,18 @@ mod tests {
         let dir = env::temp_dir().join(format!("ttt-state-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("state.json");
-        let state = BarState::running("Write docs".into(), 7, 1_700_000_000);
+        let state = BarState::running_with_elapsed("Write docs".into(), 7, 1_700_000_000, 12);
         let text = serde_json::to_string(&state).unwrap();
         write_atomic(&path, &text).unwrap();
         let back: BarState = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(back, state);
         assert!(text.contains("\"startedAt\":1700000000"));
+        let paused = BarState::paused("Write docs".into(), 7, 42);
+        let text = serde_json::to_string(&paused).unwrap();
+        let back: BarState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, paused);
+        assert!(text.contains("\"paused\":true"));
+        assert!(text.contains("\"elapsedSecs\":42"));
         // A second write replaces the file and leaves no stale temp files.
         let idle = BarState::idle();
         write_atomic(&path, &serde_json::to_string(&idle).unwrap()).unwrap();

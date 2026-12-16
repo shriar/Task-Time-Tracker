@@ -17,16 +17,68 @@ pub struct TimeEntry {
     pub task_id: u64,
     pub start: i64,
     pub end: Option<i64>,
+    /// Set while a still-active timer is paused; holds the pause timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<i64>,
+    /// Total time spent in completed pauses, excluded from the duration.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub paused_secs: i64,
+}
+
+fn is_zero(v: &i64) -> bool {
+    *v == 0
 }
 
 impl TimeEntry {
-    pub fn is_running(&self) -> bool {
+    /// Started and not stopped yet (either running or paused).
+    pub fn is_active(&self) -> bool {
         self.end.is_none()
     }
 
+    /// Actively counting time (started and not paused or stopped).
+    pub fn is_running(&self) -> bool {
+        self.end.is_none() && self.paused_at.is_none()
+    }
+
+    /// Still active but frozen at `paused_at`.
+    pub fn is_paused(&self) -> bool {
+        self.end.is_none() && self.paused_at.is_some()
+    }
+
     pub fn duration_secs(&self, now: i64) -> i64 {
-        let end = self.end.unwrap_or(now);
-        (end - self.start).max(0)
+        let end = self.end.or(self.paused_at).unwrap_or(now);
+        (end - self.start - self.paused_secs).max(0)
+    }
+
+    /// Freeze an actively running entry at `now`.
+    pub fn pause_at(&mut self, now: i64) -> bool {
+        if self.is_running() {
+            self.paused_at = Some(now);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Continue a paused entry at `now`, excluding the paused interval.
+    pub fn resume_at(&mut self, now: i64) -> bool {
+        if let Some(paused_at) = self.paused_at.take() {
+            self.paused_secs += (now - paused_at).max(0);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// End an active (running or paused) entry at `now` (or its pause time).
+    pub fn stop_at(&mut self, now: i64) -> bool {
+        if self.is_active() {
+            let end = self.paused_at.take().unwrap_or(now);
+            self.end = Some(end.max(self.start + self.paused_secs));
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -123,6 +175,8 @@ mod tests {
             task_id: 1,
             start: 100,
             end: None,
+            paused_at: None,
+            paused_secs: 0,
         };
         assert!(running.is_running());
         assert_eq!(running.duration_secs(130), 30);
@@ -132,6 +186,63 @@ mod tests {
         };
         assert!(!stopped.is_running());
         assert_eq!(stopped.duration_secs(999), 100);
+    }
+
+    #[test]
+    fn pause_freezes_and_resume_skips_paused_time() {
+        let mut entry = TimeEntry {
+            id: 1,
+            task_id: 1,
+            start: 100,
+            end: None,
+            paused_at: None,
+            paused_secs: 0,
+        };
+        assert!(entry.pause_at(130));
+        assert!(entry.is_active());
+        assert!(entry.is_paused());
+        assert!(!entry.is_running());
+        assert!(!entry.pause_at(140));
+        // Frozen while paused.
+        assert_eq!(entry.duration_secs(130), 30);
+        assert_eq!(entry.duration_secs(500), 30);
+        // Resume after 70s paused, then count up from 30s.
+        assert!(entry.resume_at(200));
+        assert!(entry.is_running());
+        assert_eq!(entry.paused_secs, 70);
+        assert_eq!(entry.duration_secs(210), 40);
+        // Pause again then stop while paused: ends at pause time.
+        assert!(entry.pause_at(230));
+        assert_eq!(entry.duration_secs(999), 60);
+        assert!(entry.stop_at(999));
+        assert_eq!(entry.end, Some(230));
+        assert_eq!(entry.duration_secs(999), 60);
+        assert!(!entry.stop_at(1000));
+        // Resume after pausing and stop while running.
+        let mut second = TimeEntry {
+            id: 2,
+            task_id: 1,
+            start: 100,
+            end: None,
+            paused_at: None,
+            paused_secs: 0,
+        };
+        assert!(second.pause_at(110));
+        assert!(second.resume_at(160));
+        assert!(second.stop_at(180));
+        assert_eq!(second.duration_secs(999), 30);
+    }
+
+    #[test]
+    fn old_entries_without_pause_fields_still_load() {
+        let entry: TimeEntry =
+            serde_json::from_str(r#"{"id":1,"task_id":2,"start":100,"end":200}"#).unwrap();
+        assert!(!entry.is_active());
+        assert_eq!(entry.duration_secs(999), 100);
+        let old_running: TimeEntry =
+            serde_json::from_str(r#"{"id":1,"task_id":2,"start":100,"end":null}"#).unwrap();
+        assert!(old_running.is_running());
+        assert_eq!(old_running.paused_secs, 0);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Single-instance window control over a Unix socket.
 //!
 //! `task-time-tracker open` (and clicking the bar widget) asks the running
-//! window to show itself; `stop` and `quit` reach it from the bar and CLI too.
+//! window to show itself; `pause`, `resume`, `stop` and `quit` reach it from
+//! the bar and CLI too.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -19,6 +20,8 @@ use crate::state;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Show,
+    Pause,
+    Resume,
     Stop,
     Quit,
 }
@@ -88,6 +91,8 @@ fn accept_loop(listener: UnixListener, tx: Sender<Command>, ctx: egui::Context) 
 fn dispatch(command: &str, tx: &Sender<Command>) -> &'static str {
     let parsed = match command {
         "show" | "open" => Command::Show,
+        "pause" => Command::Pause,
+        "resume" => Command::Resume,
         "stop" => Command::Stop,
         "quit" => Command::Quit,
         _ => return "unknown",
@@ -107,10 +112,14 @@ mod tests {
     fn dispatches_known_commands() {
         let (tx, rx) = mpsc::channel();
         assert_eq!(dispatch("show", &tx), "ok");
+        assert_eq!(dispatch("pause", &tx), "ok");
+        assert_eq!(dispatch("resume", &tx), "ok");
         assert_eq!(dispatch("stop", &tx), "ok");
         assert_eq!(dispatch("quit", &tx), "ok");
         assert_eq!(dispatch("bogus", &tx), "unknown");
         assert_eq!(rx.try_recv().unwrap(), Command::Show);
+        assert_eq!(rx.try_recv().unwrap(), Command::Pause);
+        assert_eq!(rx.try_recv().unwrap(), Command::Resume);
         assert_eq!(rx.try_recv().unwrap(), Command::Stop);
         assert_eq!(rx.try_recv().unwrap(), Command::Quit);
         assert!(rx.try_recv().is_err());

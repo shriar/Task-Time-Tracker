@@ -52,6 +52,14 @@ fn handle_cli() -> bool {
             print_status(args.iter().any(|a| a == "--json"));
             true
         }
+        Some("pause") => {
+            pause_timer();
+            true
+        }
+        Some("resume") => {
+            resume_timer();
+            true
+        }
         Some("stop") => {
             stop_timer();
             true
@@ -80,7 +88,9 @@ fn print_help() {
 
 Usage:
   task-time-tracker [open]       Show the timer window (default)
-  task-time-tracker stop         Stop the running timer
+  task-time-tracker pause        Pause the running timer
+  task-time-tracker resume       Resume a paused timer
+  task-time-tracker stop         Stop the running or paused timer
   task-time-tracker quit         Quit the running app (stops its timer)
   task-time-tracker status [--json]
                                  Print the running timer and today's total
@@ -95,8 +105,75 @@ Shortcuts in the window:
   Esc                            Close a dialog or help
 
 The running timer is shown in the Omarchy bar (widget: shriar.task-timer).
-Closing the window hides it; click the bar timer to reopen."
+Click the bar timer for Pause/Resume, Stop and Open; closing the window hides
+the app while an active timer keeps counting (or stays paused)."
     );
+}
+
+#[cfg(target_os = "linux")]
+fn publish_bar_state(db: &store::Db) {
+    let now = model::now_ts();
+    let st = match db.entries.iter().find(|e| e.is_active()) {
+        Some(entry) => {
+            let name = db
+                .tasks
+                .iter()
+                .find(|t| t.id == entry.task_id)
+                .map(|t| t.name.clone())
+                .unwrap_or_else(|| "(deleted)".to_owned());
+            if entry.is_paused() {
+                state::BarState::paused(name, entry.task_id, entry.duration_secs(now))
+            } else {
+                state::BarState::running_with_elapsed(
+                    name,
+                    entry.task_id,
+                    now,
+                    entry.duration_secs(now),
+                )
+            }
+        }
+        None => state::BarState::idle(),
+    };
+    if let Err(err) = state::write_state(&st) {
+        eprintln!("task-time-tracker: could not update bar state: {err}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pause_timer() {
+    if ipc::send("pause").is_ok() {
+        return;
+    }
+    // No window open: pause whatever active timer the data file still has.
+    let path = store::data_path();
+    let mut db = store::Db::load(&path);
+    let now = model::now_ts();
+    let mut changed = false;
+    for entry in db.entries.iter_mut().filter(|e| e.is_running()) {
+        changed |= entry.pause_at(now);
+    }
+    if changed {
+        db.save(&path);
+    }
+    publish_bar_state(&db);
+}
+
+#[cfg(target_os = "linux")]
+fn resume_timer() {
+    if ipc::send("resume").is_ok() {
+        return;
+    }
+    let path = store::data_path();
+    let mut db = store::Db::load(&path);
+    let now = model::now_ts();
+    let mut changed = false;
+    for entry in db.entries.iter_mut().filter(|e| e.is_paused()) {
+        changed |= entry.resume_at(now);
+    }
+    if changed {
+        db.save(&path);
+    }
+    publish_bar_state(&db);
 }
 
 #[cfg(target_os = "linux")]
@@ -104,21 +181,18 @@ fn stop_timer() {
     if ipc::send("stop").is_ok() {
         return;
     }
-    // No window open: stop whatever the data file still has marked running.
+    // No window open: stop whatever active timer the data file still has.
     let path = store::data_path();
     let mut db = store::Db::load(&path);
     let now = model::now_ts();
     let mut stopped = false;
-    for entry in db.entries.iter_mut().filter(|e| e.is_running()) {
-        entry.end = Some(now);
-        stopped = true;
+    for entry in db.entries.iter_mut().filter(|e| e.is_active()) {
+        stopped |= entry.stop_at(now);
     }
     if stopped {
         db.save(&path);
     }
-    if let Err(err) = state::write_state(&state::BarState::idle()) {
-        eprintln!("task-time-tracker: could not update bar state: {err}");
-    }
+    publish_bar_state(&db);
 }
 
 #[cfg(target_os = "linux")]
@@ -132,19 +206,22 @@ fn print_status(json: bool) {
         .filter(|e| model::day_of(e.start) == today)
         .map(|e| e.duration_secs(now))
         .sum();
-    let running = db.entries.iter().find(|e| e.is_running());
-    let task = running.map(|e| {
+    let active = db.entries.iter().find(|e| e.is_active());
+    let task = active.map(|e| {
         db.tasks
             .iter()
             .find(|t| t.id == e.task_id)
             .map(|t| t.name.clone())
             .unwrap_or_else(|| "(deleted)".to_owned())
     });
-    let elapsed_secs = running.map(|e| e.duration_secs(now));
+    let elapsed_secs = active.map(|e| e.duration_secs(now));
+    let running = active.is_some_and(|e| e.is_running());
+    let paused = active.is_some_and(|e| e.is_paused());
 
     if json {
         let value = serde_json::json!({
-            "running": running.is_some(),
+            "running": running,
+            "paused": paused,
             "task": task,
             "elapsedSecs": elapsed_secs,
             "todaySecs": today_secs,
@@ -154,8 +231,11 @@ fn print_status(json: bool) {
             Err(err) => eprintln!("task-time-tracker: {err}"),
         }
     } else {
-        match (&task, elapsed_secs) {
-            (Some(name), Some(secs)) => {
+        match (&task, elapsed_secs, paused) {
+            (Some(name), Some(secs), true) => {
+                println!("Paused: {name}  ({})", model::format_hms(secs));
+            }
+            (Some(name), Some(secs), false) => {
                 println!("Running: {name}  ({})", model::format_hms(secs));
             }
             _ => println!("No timer running"),

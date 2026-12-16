@@ -18,7 +18,7 @@ pub fn show(app: &mut TrackerApp, ctx: &egui::Context) {
         egui::ViewportId::from_hash_of("task_tracker_mini_timer"),
         egui::ViewportBuilder::default()
             .with_title("Task Timer")
-            .with_inner_size([260.0, 132.0])
+            .with_inner_size([260.0, 150.0])
             .with_resizable(false)
             .with_always_on_top(),
         |ui, _class| {
@@ -34,11 +34,16 @@ pub fn show(app: &mut TrackerApp, ctx: &egui::Context) {
                     top: 12,
                     bottom: 12,
                 }))
-                .show(ui, |ui| match app.running_task_id() {
+                .show(ui, |ui| match app.active_task_id() {
                     Some(id) => {
-                        let secs = app.running_secs(now).unwrap_or(0);
+                        let paused = app.paused_task_id() == Some(id);
+                        let secs = app.active_secs(now).unwrap_or(0);
                         ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(RichText::new(app.task_name(id)).strong());
+                            if paused {
+                                ui.label(RichText::new("Paused").size(p.small()).color(p.dim));
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -61,22 +66,42 @@ pub fn show(app: &mut TrackerApp, ctx: &egui::Context) {
                             RichText::new(format_hms(secs))
                                 .size(30.0 * p.text_scale)
                                 .strong()
-                                .color(p.accent),
+                                .color(if paused { p.dim } else { p.accent }),
                         );
                         ui.add_space(6.0);
-                        if styled_button(
-                            ui,
-                            &p,
-                            "Stop",
-                            0.0,
-                            26.0,
-                            egui::vec2(14.0, 2.0),
-                            Kind::Primary,
-                        )
-                        .clicked()
-                        {
-                            app.stop_running();
-                        }
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if styled_button(
+                                ui,
+                                &p,
+                                if paused { "Resume" } else { "Pause" },
+                                68.0,
+                                26.0,
+                                egui::vec2(10.0, 2.0),
+                                Kind::SoftAccent,
+                            )
+                            .clicked()
+                            {
+                                if paused {
+                                    app.resume_running();
+                                } else {
+                                    app.pause_running();
+                                }
+                            }
+                            if styled_button(
+                                ui,
+                                &p,
+                                "Stop",
+                                0.0,
+                                26.0,
+                                egui::vec2(14.0, 2.0),
+                                Kind::Primary,
+                            )
+                            .clicked()
+                            {
+                                app.stop_running();
+                            }
+                        });
                     }
                     None => {
                         ui.label(RichText::new("No timer running").color(p.dim));

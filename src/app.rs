@@ -37,6 +37,7 @@ pub struct EntryEditor {
     pub end_date: String,
     pub end_time: String,
     pub running: bool,
+    pub paused: bool,
     pub error: Option<String>,
 }
 
@@ -67,6 +68,8 @@ pub struct TrackerApp {
     pub tray: Option<AppTray>,
     #[cfg(windows)]
     pub tray_was_running: bool,
+    #[cfg(windows)]
+    pub tray_was_paused: bool,
     #[cfg(target_os = "linux")]
     pub ipc_rx: Option<std::sync::mpsc::Receiver<ipc::Command>>,
     #[cfg(target_os = "linux")]
@@ -83,13 +86,13 @@ impl TrackerApp {
 
         let data_path = data_path();
         let mut db = Db::load(&data_path);
-        // If the app was killed while a timer ran, stop it now so it
-        // can't silently inflate. Normal quit already stops timers (on_exit).
+        // If the app was killed while a timer ran (or was paused), stop it
+        // now so it can't silently linger or inflate. Normal quit already
+        // stops active timers (on_exit).
         let now = now_ts();
         let mut dirty = false;
-        for e in db.entries.iter_mut().filter(|e| e.is_running()) {
-            e.end = Some(now);
-            dirty = true;
+        for e in db.entries.iter_mut().filter(|e| e.is_active()) {
+            dirty |= e.stop_at(now);
         }
         if dirty {
             db.save(&data_path);
@@ -98,11 +101,11 @@ impl TrackerApp {
         // Screenshot/testing hook: TASK_TRACKER_TAB=track|log|stats|projects
         let tab = std::env::var("TASK_TRACKER_TAB")
             .ok()
-            .and_then(|s| match s.to_lowercase().as_str() {
-                "log" => Some(Tab::Log),
-                "stats" => Some(Tab::Stats),
-                "projects" => Some(Tab::Projects),
-                _ => Some(Tab::Track),
+            .map(|s| match s.to_lowercase().as_str() {
+                "log" => Tab::Log,
+                "stats" => Tab::Stats,
+                "projects" => Tab::Projects,
+                _ => Tab::Track,
             })
             .unwrap_or(Tab::Track);
 
@@ -130,6 +133,8 @@ impl TrackerApp {
             tray: AppTray::new(),
             #[cfg(windows)]
             tray_was_running: false,
+            #[cfg(windows)]
+            tray_was_paused: false,
             #[cfg(target_os = "linux")]
             ipc_rx: ipc::serve(cc.egui_ctx.clone()),
             #[cfg(target_os = "linux")]
@@ -148,12 +153,23 @@ impl TrackerApp {
         self.sync_bar_state();
     }
 
-    /// Publish the running timer for the Omarchy bar widget.
+    /// Publish the active (running or paused) timer for the Omarchy bar widget.
     #[cfg(target_os = "linux")]
     fn sync_bar_state(&self) {
-        let state = match self.db.entries.iter().find(|e| e.is_running()) {
+        let now = now_ts();
+        let state = match self.db.entries.iter().find(|e| e.is_active()) {
             Some(entry) => {
-                state::BarState::running(self.task_name(entry.task_id), entry.task_id, entry.start)
+                let name = self.task_name(entry.task_id);
+                if entry.is_paused() {
+                    state::BarState::paused(name, entry.task_id, entry.duration_secs(now))
+                } else {
+                    state::BarState::running_with_elapsed(
+                        name,
+                        entry.task_id,
+                        now,
+                        entry.duration_secs(now),
+                    )
+                }
             }
             None => state::BarState::idle(),
         };
@@ -200,28 +216,31 @@ impl TrackerApp {
             let visible = self.window_hidden;
             self.set_window_visible(ctx, visible);
         }
-        // Icon color follows the timer state.
-        let running_id = self.running_task_id();
-        let running = running_id.is_some();
-        if running != self.tray_was_running {
+        // Tray icon/tooltip follows running / paused / idle.
+        let active_id = self.active_task_id();
+        let paused = active_id.is_some() && self.paused_task_id() == active_id;
+        let running = active_id.is_some();
+        if running != self.tray_was_running || paused != self.tray_was_paused {
             self.tray_was_running = running;
+            self.tray_was_paused = paused;
             if let Some(t) = &self.tray {
                 let now = now_ts();
-                let tip = match running_id {
+                let tip = match active_id {
                     Some(id) => format!(
-                        "Task Time Tracker — {} {}",
+                        "Task Time Tracker — {} {} ({})",
                         self.task_name(id),
-                        format_hms(self.running_secs(now).unwrap_or(0))
+                        format_hms(self.active_secs(now).unwrap_or(0)),
+                        if paused { "paused" } else { "running" }
                     ),
                     None => "Task Time Tracker".to_owned(),
                 };
-                t.set_running(running, &tip);
+                t.set_state(running, paused, &tip);
             }
         }
     }
 
     fn request_quit(&mut self, ctx: &egui::Context) {
-        if self.running_task_id().is_some() {
+        if self.active_task_id().is_some() {
             self.confirm_quit = true;
         } else {
             self.quit_now(ctx);
@@ -297,9 +316,11 @@ impl TrackerApp {
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new(
-                                "A timer is still running. Quitting stops it and saves the time so far.",
-                            )
+                            egui::RichText::new(if self.paused_task_id().is_some() {
+                                "A paused timer is still active. Quitting stops it and saves the time so far."
+                            } else {
+                                "A timer is still running. Quitting stops it and saves the time so far."
+                            })
                             .size(p.small())
                             .color(p.dim),
                         );
@@ -472,13 +493,19 @@ impl TrackerApp {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             ui.label(RichText::new("End").size(p.small()).color(p.dim));
-                            ui_kit::accent_tag(ui, &p, "running");
+                            if editor.paused {
+                                ui_kit::muted_tag(ui, &p, "paused");
+                            } else {
+                                ui_kit::accent_tag(ui, &p, "running");
+                            }
                         });
                         ui.add_space(3.0);
                         ui.label(
-                            RichText::new(
-                                "The timer is still running. Its end is set when you stop it.",
-                            )
+                            RichText::new(if editor.paused {
+                                "The timer is paused. Its end is set when you stop it."
+                            } else {
+                                "The timer is still running. Its end is set when you stop it."
+                            })
                             .size(p.small())
                             .color(p.dim),
                         );
@@ -500,11 +527,25 @@ impl TrackerApp {
                     }
 
                     // Live duration preview once both timestamps parse.
+                    let active_ref = if editor.paused {
+                        editor
+                            .entry_id
+                            .and_then(|id| {
+                                self.db
+                                    .entries
+                                    .iter()
+                                    .find(|e| e.id == id)
+                                    .and_then(|e| e.paused_at)
+                            })
+                            .unwrap_or(now)
+                    } else {
+                        now
+                    };
                     if let Some(start) =
                         parse_local_datetime(&editor.start_date, &editor.start_time)
                     {
                         let end = if editor.running {
-                            Some(now)
+                            Some(active_ref)
                         } else {
                             parse_local_datetime(&editor.end_date, &editor.end_time)
                         };
@@ -603,8 +644,10 @@ impl TrackerApp {
             .trim_start()
             .to_owned();
         let secs = entry.duration_secs(now);
+        let active = entry.is_active();
+        let paused = entry.is_paused();
         let (sd, st) = local_date_and_time(entry.start);
-        let (ed, et) = local_date_and_time(entry.end.unwrap_or(now));
+        let (ed, et) = local_date_and_time(entry.end.or(entry.paused_at).unwrap_or(now));
         let when = if sd == ed {
             format!("{sd} · {st} – {et}")
         } else {
@@ -631,8 +674,12 @@ impl TrackerApp {
                         ui_kit::muted_tag(
                             ui,
                             &p,
-                            &if entry.is_running() {
-                                format!("{} running", format_hms(secs))
+                            &if active {
+                                format!(
+                                    "{} {}",
+                                    format_hms(secs),
+                                    if paused { "paused" } else { "running" }
+                                )
                             } else {
                                 format_hm(secs)
                             },
@@ -641,8 +688,8 @@ impl TrackerApp {
                     ui.label(RichText::new(when).size(p.small()).color(p.dim));
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(if entry.is_running() {
-                            "This stops the running timer and discards the time from this entry."
+                        RichText::new(if active {
+                            "This stops the active timer and discards the time from this entry."
                         } else {
                             "This session will be permanently removed from your log and totals."
                         })
@@ -669,6 +716,16 @@ impl TrackerApp {
         }
     }
 
+    /// Task of the active timer (running or paused).
+    pub fn active_task_id(&self) -> Option<u64> {
+        self.db
+            .entries
+            .iter()
+            .find(|e| e.is_active())
+            .map(|e| e.task_id)
+    }
+
+    /// Task of the actively counting timer, if not paused.
     pub fn running_task_id(&self) -> Option<u64> {
         self.db
             .entries
@@ -677,19 +734,28 @@ impl TrackerApp {
             .map(|e| e.task_id)
     }
 
-    pub fn running_secs(&self, now: i64) -> Option<i64> {
+    pub fn paused_task_id(&self) -> Option<u64> {
         self.db
             .entries
             .iter()
-            .find(|e| e.is_running())
+            .find(|e| e.is_paused())
+            .map(|e| e.task_id)
+    }
+
+    /// Elapsed time of the active timer (frozen while paused).
+    pub fn active_secs(&self, now: i64) -> Option<i64> {
+        self.db
+            .entries
+            .iter()
+            .find(|e| e.is_active())
             .map(|e| e.duration_secs(now))
     }
 
-    /// Start a timer; stops any other running timer first (single active timer).
+    /// Start a timer; stops any other active timer first (single active timer).
     pub fn start(&mut self, task_id: u64) {
         let now = now_ts();
-        for e in self.db.entries.iter_mut().filter(|e| e.is_running()) {
-            e.end = Some(now);
+        for e in self.db.entries.iter_mut().filter(|e| e.is_active()) {
+            e.stop_at(now);
         }
         let id = self.db.alloc_id();
         self.db.entries.push(TimeEntry {
@@ -697,16 +763,44 @@ impl TrackerApp {
             task_id,
             start: now,
             end: None,
+            paused_at: None,
+            paused_secs: 0,
         });
         self.persist();
     }
 
+    /// Freeze the running timer without ending it. Returns true if paused.
+    pub fn pause_running(&mut self) -> bool {
+        let now = now_ts();
+        let mut paused = false;
+        for e in self.db.entries.iter_mut().filter(|e| e.is_running()) {
+            paused |= e.pause_at(now);
+        }
+        if paused {
+            self.persist();
+        }
+        paused
+    }
+
+    /// Continue a paused timer, skipping the paused interval. Returns true if resumed.
+    pub fn resume_running(&mut self) -> bool {
+        let now = now_ts();
+        let mut resumed = false;
+        for e in self.db.entries.iter_mut().filter(|e| e.is_paused()) {
+            resumed |= e.resume_at(now);
+        }
+        if resumed {
+            self.persist();
+        }
+        resumed
+    }
+
+    /// Stop the active timer (running or paused).
     pub fn stop_running(&mut self) {
         let now = now_ts();
         let mut stopped = false;
-        for e in self.db.entries.iter_mut().filter(|e| e.is_running()) {
-            e.end = Some(now);
-            stopped = true;
+        for e in self.db.entries.iter_mut().filter(|e| e.is_active()) {
+            stopped |= e.stop_at(now);
         }
         if stopped {
             self.persist();
@@ -745,10 +839,9 @@ impl TrackerApp {
             );
             let now = now_ts();
             let mut stopped = false;
-            for e in self.db.entries.iter_mut().filter(|e| e.is_running()) {
+            for e in self.db.entries.iter_mut().filter(|e| e.is_active()) {
                 if ids.contains(&e.task_id) {
-                    e.end = Some(now);
-                    stopped = true;
+                    stopped |= e.stop_at(now);
                 }
             }
             if stopped {
@@ -850,6 +943,7 @@ impl TrackerApp {
             end_date,
             end_time,
             running: false,
+            paused: false,
             error: None,
         });
     }
@@ -869,7 +963,8 @@ impl TrackerApp {
             start_time,
             end_date,
             end_time,
-            running: entry.is_running(),
+            running: entry.is_active(),
+            paused: entry.is_paused(),
             error: None,
         });
     }
@@ -902,8 +997,13 @@ impl TrackerApp {
                 let Some(entry) = self.db.entries.iter_mut().find(|e| e.id == id) else {
                     return Err("That entry no longer exists.".to_owned());
                 };
-                if !entry.is_running() && end.is_none() {
+                if !entry.is_active() && end.is_none() {
                     return Err("A stopped entry needs an end time.".to_owned());
+                }
+                if let Some(pa) = entry.paused_at
+                    && start > pa
+                {
+                    return Err("Start cannot be after pause time.".to_owned());
                 }
                 entry.task_id = task_id;
                 entry.start = start;
@@ -919,6 +1019,8 @@ impl TrackerApp {
                     task_id,
                     start,
                     end: Some(end),
+                    paused_at: None,
+                    paused_secs: 0,
                 });
             }
         }
@@ -1136,6 +1238,12 @@ impl eframe::App for TrackerApp {
             for command in commands {
                 match command {
                     ipc::Command::Show => self.set_window_visible(ctx, true),
+                    ipc::Command::Pause => {
+                        self.pause_running();
+                    }
+                    ipc::Command::Resume => {
+                        self.resume_running();
+                    }
                     ipc::Command::Stop => self.stop_running(),
                     ipc::Command::Quit => {
                         self.allow_close = true;
@@ -1176,9 +1284,10 @@ impl eframe::App for TrackerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let palette = self.palette.clone();
         let now = now_ts();
-        let running_id = self.running_task_id();
-        let running_name = running_id.map(|id| self.task_name(id));
-        let running_secs = self.running_secs(now);
+        let active_id = self.active_task_id();
+        let paused = active_id.is_some() && active_id == self.paused_task_id();
+        let active_name = active_id.map(|id| self.task_name(id));
+        let active_secs = self.active_secs(now);
 
         // Top chrome: tabs, live timer and help.
         egui::Panel::top("tabs")
@@ -1219,10 +1328,42 @@ impl eframe::App for TrackerApp {
                         ) {
                             self.show_help = !self.show_help;
                         }
-                        if room > 300.0 {
-                            if let (Some(name), Some(secs)) = (&running_name, running_secs) {
-                                running_chip(ui, &palette, name, secs);
+                        if room > 300.0
+                            && active_id.is_some()
+                            && let (Some(name), Some(secs)) = (&active_name, active_secs)
+                        {
+                            if icon_action(
+                                ui,
+                                &palette,
+                                "■",
+                                "Stop timer",
+                                26.0,
+                                CONTROL_HEIGHT,
+                                Kind::Primary,
+                            ) {
+                                self.stop_running();
                             }
+                            let (glyph, tip, action) = if paused {
+                                ("▶", "Resume timer", None)
+                            } else {
+                                ("⏸", "Pause timer", Some(()))
+                            };
+                            if icon_action(
+                                ui,
+                                &palette,
+                                glyph,
+                                tip,
+                                26.0,
+                                CONTROL_HEIGHT,
+                                Kind::SoftAccent,
+                            ) {
+                                if action.is_some() {
+                                    self.pause_running();
+                                } else {
+                                    self.resume_running();
+                                }
+                            }
+                            running_chip(ui, &palette, name, secs, paused);
                         }
                     });
                 });
@@ -1312,8 +1453,8 @@ impl eframe::App for TrackerApp {
     /// Closing the app stops a running timer so it can't inflate overnight.
     fn on_exit(&mut self) {
         let now = now_ts();
-        for e in self.db.entries.iter_mut().filter(|e| e.is_running()) {
-            e.end = Some(now);
+        for e in self.db.entries.iter_mut().filter(|e| e.is_active()) {
+            e.stop_at(now);
         }
         self.persist();
         #[cfg(target_os = "linux")]
@@ -1376,11 +1517,22 @@ fn short_name(name: &str, max_chars: usize) -> String {
     out
 }
 
-fn running_chip(ui: &mut egui::Ui, p: &Palette, name: &str, secs: i64) {
+fn running_chip(ui: &mut egui::Ui, p: &Palette, name: &str, secs: i64, paused: bool) {
     let name = short_name(name, 18);
+    let fill = if paused {
+        p.mix(p.card(), p.track, 0.32)
+    } else {
+        p.soft_accent()
+    };
+    let border = if paused {
+        p.border()
+    } else {
+        p.mix(p.card(), p.accent, 0.32)
+    };
+    let time_color = if paused { p.dim } else { p.accent };
     egui::Frame::new()
-        .fill(p.soft_accent())
-        .stroke(egui::Stroke::new(1.0, p.mix(p.card(), p.accent, 0.32)))
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, border))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin {
             left: 9,
@@ -1390,18 +1542,25 @@ fn running_chip(ui: &mut egui::Ui, p: &Palette, name: &str, secs: i64) {
         })
         .show(ui, |ui| {
             // The top bar lays out right-to-left, so emit the chip's parts in
-            // reverse: timer, name, then dot, which reads dot · name · timer.
+            // reverse: timer, paused marker, name, then dot.
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(
                     egui::RichText::new(format_hms(secs))
                         .size(p.small())
                         .strong()
-                        .color(p.accent),
+                        .color(time_color),
                 );
                 ui.label(egui::RichText::new(name).size(p.small()).color(p.text));
+                if paused {
+                    ui.label(egui::RichText::new("paused").size(p.small()).color(p.dim));
+                }
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
-                ui.painter().circle_filled(dot.center(), 3.0, p.accent);
+                ui.painter().circle_filled(
+                    dot.center(),
+                    3.0,
+                    if paused { p.faint } else { p.accent },
+                );
             });
         });
 }
@@ -1456,6 +1615,8 @@ mod tests {
             tray: None,
             #[cfg(windows)]
             tray_was_running: false,
+            #[cfg(windows)]
+            tray_was_paused: false,
             #[cfg(target_os = "linux")]
             ipc_rx: None,
             #[cfg(target_os = "linux")]
@@ -1503,19 +1664,49 @@ mod tests {
 
         app.start(a);
         assert_eq!(app.running_task_id(), Some(a));
+        assert_eq!(app.active_task_id(), Some(a));
         let st = bar_state(&app);
         assert!(st.running);
+        assert!(!st.paused);
         assert_eq!(st.task.as_deref(), Some("A"));
         assert!(st.started_at.is_some());
+        assert_eq!(st.elapsed_secs, Some(0));
 
-        // Starting another project stops the first one.
+        // Pausing freezes the timer and publishes a paused bar state.
+        assert!(app.pause_running());
+        assert!(!app.pause_running());
+        assert_eq!(app.running_task_id(), None);
+        assert_eq!(app.paused_task_id(), Some(a));
+        assert_eq!(app.active_task_id(), Some(a));
+        let st = bar_state(&app);
+        assert!(st.running);
+        assert!(st.paused);
+        assert_eq!(st.task.as_deref(), Some("A"));
+        assert!(st.started_at.is_none());
+        assert!(st.elapsed_secs.is_some());
+
+        // Resuming continues the same entry and publishes a ticking state.
+        assert!(app.resume_running());
+        assert!(!app.resume_running());
+        assert_eq!(app.running_task_id(), Some(a));
+        assert_eq!(app.paused_task_id(), None);
+        let st = bar_state(&app);
+        assert!(st.running);
+        assert!(!st.paused);
+        assert!(st.started_at.is_some());
+
+        // Starting another project stops the first one (even when paused).
+        app.pause_running();
         app.start(b);
         assert_eq!(app.running_task_id(), Some(b));
-        assert_eq!(app.db.entries.iter().filter(|e| e.is_running()).count(), 1);
+        assert_eq!(app.paused_task_id(), None);
+        assert_eq!(app.db.entries.iter().filter(|e| e.is_active()).count(), 1);
         assert_eq!(bar_state(&app).task.as_deref(), Some("B"));
 
+        app.pause_running();
         app.stop_running();
         assert_eq!(app.running_task_id(), None);
+        assert_eq!(app.paused_task_id(), None);
         let st = bar_state(&app);
         assert!(!st.running);
         assert!(st.task.is_none());
@@ -1641,6 +1832,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn paused_time_is_excluded_and_survives_reload() {
+        let (mut app, dir) = test_app("pause-duration");
+        app.add_task("P", None);
+        let pid = app.db.tasks[0].id;
+        app.start(pid);
+        let now = now_ts();
+        app.db.entries[0].start = now - 100;
+        assert!(app.pause_running());
+        assert_eq!(app.active_secs(now), Some(100));
+        // Simulate a 40-second pause, then resume and stop right away.
+        app.db.entries[0].paused_at = Some(now - 40);
+        assert!(app.resume_running());
+        assert_eq!(app.db.entries[0].paused_secs, 40);
+        app.stop_running();
+        assert!(!app.db.entries[0].is_active());
+        assert_eq!(app.db.entries[0].duration_secs(now), 60);
+        let reloaded = Db::load(&app.data_path);
+        assert_eq!(reloaded.entries[0].duration_secs(now), 60);
+        assert_eq!(reloaded.entries[0].paused_secs, 40);
+        assert!(!bar_state(&app).running);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn editing_paused_entry_keeps_it_paused() {
+        let (mut app, dir) = test_app("edit-paused");
+        app.add_task("P", None);
+        let pid = app.db.tasks[0].id;
+        app.start(pid);
+        app.pause_running();
+        let id = app.db.entries[0].id;
+        app.open_edit_entry(id);
+        let editor = app.log_editor.as_ref().unwrap();
+        assert!(editor.running);
+        assert!(editor.paused);
+        let start = app.db.entries[0].start - 60;
+        app.save_log_entry(Some(id), pid, start, None).unwrap();
+        assert!(app.db.entries[0].is_paused());
+        assert_eq!(bar_state(&app).paused, true);
+        app.log_editor = None;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn totals_averages_streak_and_week() {
         let (mut app, dir) = test_app("totals");
@@ -1670,6 +1907,8 @@ mod tests {
                 task_id,
                 start,
                 end: Some(start + secs),
+                paused_at: None,
+                paused_secs: 0,
             });
         };
         entry(pid, t0, 3600);
@@ -1697,6 +1936,8 @@ mod tests {
             task_id: qid,
             start,
             end: None,
+            paused_at: None,
+            paused_secs: 0,
         });
         assert_eq!(app.day_total(day, start + 30), 12_600 + 30);
         let _ = std::fs::remove_dir_all(dir);

@@ -1,5 +1,12 @@
 {
-  "tooltip.running": "%1 — %2. Click to open, right-click to stop.",
-  "tooltip.idle": "Task Time Tracker",
-  "untitled": "Untitled task"
+  "tooltip.running": "%1 — %2. Click for Pause / Stop, right-click to stop.",
+  "tooltip.paused": "%1 — %2 (paused). Click for Resume / Stop, right-click to stop.",
+  "tooltip.idle": "Task Time Tracker. Click to open.",
+  "untitled": "Untitled task",
+  "status.tracking": "Tracking",
+  "status.paused": "Paused",
+  "action.pause": "Pause",
+  "action.resume": "Resume",
+  "action.stop": "Stop",
+  "action.open": "Open tracker"
 }

@@ -10,7 +10,7 @@ install -Dm755 target/release/task-time-tracker "$HOME/.local/bin/task-time-trac
 install -Dm644 share/task-time-tracker.desktop "$HOME/.local/share/applications/task-time-tracker.desktop"
 install -Dm644 share/task-time-tracker.svg "$HOME/.local/share/icons/hicolor/scalable/apps/task-time-tracker.svg"
 
-# Install the bar widget (hidden until a timer is running).
+# Install the bar widget (always visible: timer icon idle, timer while active).
 install -d "$HOME/.config/omarchy/plugins"
 rm -rf "$HOME/.config/omarchy/plugins/shriar.task-timer"
 cp -r plugin/shriar.task-timer "$HOME/.config/omarchy/plugins/shriar.task-timer"
@@ -35,4 +35,4 @@ if command -v omarchy >/dev/null 2>&1; then
 fi
 
 echo "Installed task-time-tracker to $HOME/.local/bin/task-time-tracker"
-echo "Bar widget: shriar.task-timer (appears while a timer is running)"
+echo "Bar widget: shriar.task-timer (click it for Pause/Resume and Stop)"

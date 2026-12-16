@@ -54,6 +54,11 @@ pub fn running_icon() -> Icon {
     circle_icon([220, 38, 38, 255], [255, 255, 255, 255])
 }
 
+/// Paused: amber disc with white dot.
+pub fn paused_icon() -> Icon {
+    circle_icon([217, 119, 6, 255], [255, 255, 255, 255])
+}
+
 pub struct AppTray {
     tray: TrayIcon,
     show_item: MenuItem,
@@ -85,10 +90,15 @@ impl AppTray {
         Some(Self { tray, show_item })
     }
 
-    pub fn set_running(&self, running: bool, tooltip: &str) {
-        let _ = self
-            .tray
-            .set_icon(Some(if running { running_icon() } else { idle_icon() }));
+    pub fn set_state(&self, running: bool, paused: bool, tooltip: &str) {
+        let icon = if paused {
+            paused_icon()
+        } else if running {
+            running_icon()
+        } else {
+            idle_icon()
+        };
+        let _ = self.tray.set_icon(Some(icon));
         let _ = self.tray.set_tooltip(Some(tooltip));
     }
 

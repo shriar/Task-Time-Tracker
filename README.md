@@ -9,7 +9,11 @@ small platform differences.
 ## Features
 - Projects + subtasks — add, **rename**, **complete**, **archive**/unarchive, delete
   (archived projects hide from Track but keep their Log & Stats history)
-- One active timer at a time (starting another auto-stops the current one)
+- One active timer at a time (starting another auto-stops the current one),
+  with **Pause / Resume** and **Stop** from the Track banner, the live row,
+  the top bar, the mini timer, and the Omarchy bar timer popup
+- Pausing freezes the elapsed time without ending the session; resuming skips
+  the paused interval so totals and charts only count tracked time
 - Live elapsed counter, per-project today + average, progress bars
 - **Track / Log / Stats / Projects** tabs, 7-day / 30-day charts
 - **Log tab**: browse any day, see the per-project breakdown, and **add,
@@ -23,9 +27,12 @@ small platform differences.
 
 ## Omarchy (Linux)
 - **The timer lives in the top bar** (bar widget `shriar.task-timer`):
-  a small timer icon with the live `HH:MM:SS` while a timer runs, and just the
-  icon when idle. Click it to open the tracker; **right-click** stops the timer.
-  No separate mini-timer window is used on Omarchy.
+  a small timer icon with the live `HH:MM:SS` while a timer runs, a paused
+  timer glyph with the frozen time while paused, and just the icon when idle.
+  Clicking it while a timer is active opens a popup with **Pause / Resume**,
+  **Stop**, and **Open tracker**; clicking while idle opens the tracker;
+  **right-click** stops the timer. No separate mini-timer window is used on
+  Omarchy.
 
   ![Timer in the Omarchy top bar](screenshot/bar.png)
 - **Follows the desktop theme live**: colors come from
@@ -52,9 +59,11 @@ This builds a release binary and installs:
 ### Command line (works with no display)
 ```bash
 task-time-tracker               # open/show the window
-task-time-tracker stop          # stop the running timer (also right-click on the bar timer)
+task-time-tracker pause         # pause the running timer
+task-time-tracker resume        # resume a paused timer
+task-time-tracker stop          # stop the active timer (also right-click on the bar timer)
 task-time-tracker quit          # quit the app (stops its timer)
-task-time-tracker status        # text summary
+task-time-tracker status        # text summary (running / paused / idle)
 task-time-tracker status --json # machine-readable summary
 task-time-tracker --version
 task-time-tracker --help
@@ -69,7 +78,8 @@ task-time-tracker --help
 
 ## Windows
 The Windows build keeps the original behavior:
-- **Floating always-on-top mini timer** (Show/Hide from the Track tab)
+- **Floating always-on-top mini timer** (Show/Hide from the Track tab) with
+  **Pause / Resume** and **Stop**
 - **System tray icon** — beige when idle, **red** while a timer runs
   (tooltip shows the running task); left-click toggles the window,
   right-click menu has Show + Quit; X minimizes to tray

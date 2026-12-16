@@ -12,6 +12,8 @@ small platform differences.
 - One active timer at a time (starting another auto-stops the current one)
 - Live elapsed counter, per-project today + average, progress bars
 - **Track / Log / Stats / Projects** tabs, 7-day / 30-day charts
+- **Log tab**: browse any day, see the per-project breakdown, and **add,
+  edit, or remove individual time entries** (project/subtask, start, end)
 - Bottom status bar: Today · This week · N days in a row
 - Keyboard shortcuts: `1`–`4` tabs, `Ctrl+Q` quit (asks first while a timer
   runs), `Ctrl+H` hide, `?`/`F1` shortcut help, `Esc` close help

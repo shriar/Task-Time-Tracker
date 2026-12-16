@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use chrono::{Datelike, Days, NaiveDate};
-use eframe::egui;
+use eframe::egui::{self, RichText};
 
 use crate::model::*;
 use crate::store::*;
@@ -28,6 +28,18 @@ use crate::ui_kit::{
     nav_button, primary_button,
 };
 
+/// Inline modal editor for adding or editing one time-log entry.
+pub struct EntryEditor {
+    pub entry_id: Option<u64>,
+    pub task_id: Option<u64>,
+    pub start_date: String,
+    pub start_time: String,
+    pub end_date: String,
+    pub end_time: String,
+    pub running: bool,
+    pub error: Option<String>,
+}
+
 pub struct TrackerApp {
     pub db: Db,
     pub data_path: PathBuf,
@@ -39,6 +51,8 @@ pub struct TrackerApp {
     pub new_project: String,
     pub rename_id: Option<u64>,
     pub rename_text: String,
+    pub log_editor: Option<EntryEditor>,
+    pub entry_delete: Option<u64>,
     pub palette: Palette,
     /// True while the window is hidden (to the tray on Windows, or to the
     /// Omarchy bar) but the app keeps running so a timer keeps counting.
@@ -103,6 +117,8 @@ impl TrackerApp {
             new_project: String::new(),
             rename_id: None,
             rename_text: String::new(),
+            log_editor: None,
+            entry_delete: None,
             palette,
             window_hidden: false,
             allow_close: false,
@@ -219,7 +235,11 @@ impl TrackerApp {
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.confirm_quit {
+            if self.log_editor.is_some() {
+                self.log_editor = None;
+            } else if self.entry_delete.is_some() {
+                self.entry_delete = None;
+            } else if self.confirm_quit {
                 self.confirm_quit = false;
             } else if self.show_help {
                 self.show_help = false;
@@ -231,8 +251,12 @@ impl TrackerApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::H)) {
             self.set_window_visible(ctx, false);
         }
-        // Bare keys must not fire while the user is typing in a text field.
-        if ctx.egui_wants_keyboard_input() {
+        // Bare keys must not fire while the user is typing in a text field
+        // or a modal dialog is open.
+        if ctx.egui_wants_keyboard_input()
+            || self.log_editor.is_some()
+            || self.entry_delete.is_some()
+        {
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F1))
@@ -347,6 +371,301 @@ impl TrackerApp {
                         });
                     });
             }
+        }
+        if self.log_editor.is_some() {
+            self.entry_editor_overlay(ctx);
+        }
+        if self.entry_delete.is_some() {
+            self.entry_delete_overlay(ctx);
+        }
+    }
+
+    fn entry_editor_overlay(&mut self, ctx: &egui::Context) {
+        let p = self.palette.clone();
+        let Some(mut editor) = self.log_editor.take() else {
+            return;
+        };
+        let tasks = self.picker_tasks();
+        let now = now_ts();
+        let editing = editor.entry_id.is_some();
+        let mut close = false;
+        modal_scrim(ctx);
+        egui::Area::new(egui::Id::unique("entry-editor-dialog"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                modal_frame(&p).show(ui, |ui| {
+                    ui.set_width(430.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(if editing {
+                                "Edit log entry"
+                            } else {
+                                "Add log entry"
+                            })
+                            .size(18.0 * p.text_scale)
+                            .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new("Esc to close").size(p.small()).color(p.faint));
+                        });
+                    });
+                    ui.add_space(10.0);
+                    ui_kit::divider(ui, &p);
+                    ui.add_space(10.0);
+
+                    if let Some(err) = &editor.error {
+                        egui::Frame::new()
+                            .fill(p.soft_red())
+                            .stroke(egui::Stroke::new(1.0, p.mix(p.card(), p.red, 0.45)))
+                            .corner_radius(egui::CornerRadius::same(8))
+                            .inner_margin(egui::Margin {
+                                left: 10,
+                                right: 10,
+                                top: 6,
+                                bottom: 6,
+                            })
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(err).size(p.small()).color(p.red));
+                            });
+                        ui.add_space(8.0);
+                    }
+
+                    ui.label(RichText::new("Project").size(p.small()).color(p.dim));
+                    ui.add_space(3.0);
+                    let selected_task = editor
+                        .task_id
+                        .and_then(|id| {
+                            tasks
+                                .iter()
+                                .find(|(tid, _)| *tid == id)
+                                .map(|(_, label)| label.clone())
+                        })
+                        .unwrap_or_else(|| "Choose a project".to_owned());
+                    egui::ComboBox::from_id_salt("entry-task-combo")
+                        .width(ui.available_width())
+                        .selected_text(selected_task)
+                        .show_ui(ui, |ui| {
+                            for (id, label) in &tasks {
+                                ui.selectable_value(&mut editor.task_id, Some(*id), label);
+                            }
+                        });
+                    ui.add_space(10.0);
+
+                    ui.label(RichText::new("Start").size(p.small()).color(p.dim));
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add_sized(
+                            [132.0, CONTROL_HEIGHT],
+                            egui::TextEdit::singleline(&mut editor.start_date)
+                                .hint_text("YYYY-MM-DD"),
+                        );
+                        ui.add_sized(
+                            [78.0, CONTROL_HEIGHT],
+                            egui::TextEdit::singleline(&mut editor.start_time).hint_text("HH:MM"),
+                        );
+                    });
+                    ui.add_space(10.0);
+
+                    if editor.running {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(RichText::new("End").size(p.small()).color(p.dim));
+                            ui_kit::accent_tag(ui, &p, "running");
+                        });
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(
+                                "The timer is still running. Its end is set when you stop it.",
+                            )
+                            .size(p.small())
+                            .color(p.dim),
+                        );
+                    } else {
+                        ui.label(RichText::new("End").size(p.small()).color(p.dim));
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.add_sized(
+                                [132.0, CONTROL_HEIGHT],
+                                egui::TextEdit::singleline(&mut editor.end_date)
+                                    .hint_text("YYYY-MM-DD"),
+                            );
+                            ui.add_sized(
+                                [78.0, CONTROL_HEIGHT],
+                                egui::TextEdit::singleline(&mut editor.end_time).hint_text("HH:MM"),
+                            );
+                        });
+                    }
+
+                    // Live duration preview once both timestamps parse.
+                    if let Some(start) =
+                        parse_local_datetime(&editor.start_date, &editor.start_time)
+                    {
+                        let end = if editor.running {
+                            Some(now)
+                        } else {
+                            parse_local_datetime(&editor.end_date, &editor.end_time)
+                        };
+                        if let Some(end) = end.filter(|end| *end > start) {
+                            ui.add_space(8.0);
+                            let secs = end - start;
+                            let preview = if editor.running {
+                                format_hms(secs)
+                            } else {
+                                format_hm(secs)
+                            };
+                            ui.label(
+                                RichText::new(format!("Duration: {preview}"))
+                                    .size(p.small())
+                                    .color(p.dim),
+                            );
+                        }
+                    }
+
+                    ui.add_space(14.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let save_clicked = if editing {
+                            primary_button(ui, &p, "Save changes", 0.0).clicked()
+                        } else {
+                            primary_button(ui, &p, "Add entry", 0.0).clicked()
+                        };
+                        let cancel_clicked = button(ui, &p, "Cancel", 0.0).clicked();
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if cancel_clicked {
+                            close = true;
+                        }
+                        if save_clicked || enter {
+                            match editor.task_id {
+                                None => {
+                                    editor.error = Some("Pick a project or subtask.".to_owned());
+                                }
+                                Some(task_id) => {
+                                    let start = parse_local_datetime(
+                                        &editor.start_date,
+                                        &editor.start_time,
+                                    );
+                                    let end = if editor.running {
+                                        None
+                                    } else {
+                                        parse_local_datetime(&editor.end_date, &editor.end_time)
+                                    };
+                                    match (start, editor.running, end) {
+                                        (None, _, _) => {
+                                            editor.error = Some(
+                                                "Start must be YYYY-MM-DD and HH:MM (24-hour)."
+                                                    .to_owned(),
+                                            );
+                                        }
+                                        (Some(_), false, None) => {
+                                            editor.error = Some(
+                                                "End must be YYYY-MM-DD and HH:MM (24-hour)."
+                                                    .to_owned(),
+                                            );
+                                        }
+                                        (Some(start), running, end) => {
+                                            match self.save_log_entry(
+                                                editor.entry_id,
+                                                task_id,
+                                                start,
+                                                if running { None } else { end },
+                                            ) {
+                                                Ok(()) => close = true,
+                                                Err(err) => editor.error = Some(err),
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+        if !close {
+            self.log_editor = Some(editor);
+        }
+    }
+
+    fn entry_delete_overlay(&mut self, ctx: &egui::Context) {
+        let p = self.palette.clone();
+        let Some(id) = self.entry_delete else {
+            return;
+        };
+        let Some(entry) = self.db.entries.iter().find(|e| e.id == id).cloned() else {
+            self.entry_delete = None;
+            return;
+        };
+        let now = now_ts();
+        let label = self
+            .entry_editor_task_label(entry.task_id)
+            .trim_start()
+            .to_owned();
+        let secs = entry.duration_secs(now);
+        let (sd, st) = local_date_and_time(entry.start);
+        let (ed, et) = local_date_and_time(entry.end.unwrap_or(now));
+        let when = if sd == ed {
+            format!("{sd} · {st} – {et}")
+        } else {
+            format!("{sd} {st} – {ed} {et}")
+        };
+        let mut remove = false;
+        let mut cancel = false;
+        modal_scrim(ctx);
+        egui::Area::new(egui::Id::unique("entry-delete-dialog"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                modal_frame(&p).show(ui, |ui| {
+                    ui.set_width(360.0);
+                    ui.label(
+                        RichText::new("Remove log entry?")
+                            .size(18.0 * p.text_scale)
+                            .strong(),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(RichText::new(label).strong());
+                        ui_kit::muted_tag(
+                            ui,
+                            &p,
+                            &if entry.is_running() {
+                                format!("{} running", format_hms(secs))
+                            } else {
+                                format_hm(secs)
+                            },
+                        );
+                    });
+                    ui.label(RichText::new(when).size(p.small()).color(p.dim));
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(if entry.is_running() {
+                            "This stops the running timer and discards the time from this entry."
+                        } else {
+                            "This session will be permanently removed from your log and totals."
+                        })
+                        .size(p.small())
+                        .color(p.dim),
+                    );
+                    ui.add_space(14.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if danger_button(ui, &p, "Remove entry", 0.0, CONTROL_HEIGHT).clicked() {
+                            remove = true;
+                        }
+                        if button(ui, &p, "Cancel", 0.0).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+        if remove {
+            self.delete_log_entry(id);
+            self.entry_delete = None;
+        } else if cancel {
+            self.entry_delete = None;
         }
     }
 
@@ -473,6 +792,149 @@ impl TrackerApp {
             t.name = name.to_owned();
         }
         self.persist();
+    }
+
+    /// Every task (top-level and subtasks, active and archived) for log pickers.
+    pub fn picker_tasks(&self) -> Vec<(u64, String)> {
+        let mut out = Vec::new();
+        for top in self.all_projects() {
+            let mut label = top.name.clone();
+            if top.archived {
+                label.push_str(" (archived)");
+            }
+            out.push((top.id, label));
+            for sub in self.all_subtasks(top.id) {
+                let mut label = format!("{} / {}", top.name, sub.name);
+                if sub.archived || top.archived {
+                    label.push_str(" (archived)");
+                }
+                out.push((sub.id, label));
+            }
+        }
+        out
+    }
+
+    pub fn entry_editor_task_label(&self, task_id: u64) -> String {
+        self.picker_tasks()
+            .into_iter()
+            .find(|(id, _)| *id == task_id)
+            .map(|(_, label)| label)
+            .unwrap_or_else(|| "(deleted)".to_owned())
+    }
+
+    /// Open the modal editor for a new manual entry on `day`.
+    pub fn open_add_entry(&mut self, day: NaiveDate) {
+        let tasks = self.picker_tasks();
+        let default_task = tasks
+            .iter()
+            .find(|(id, _)| self.db.tasks.iter().any(|t| t.id == *id && !t.archived))
+            .or_else(|| tasks.first())
+            .map(|(id, _)| *id);
+        let now = now_ts();
+        let (start_ts, end_ts) = if day == today() {
+            let end = now - now.rem_euclid(60);
+            (end - 30 * 60, end)
+        } else {
+            let date = day.format("%Y-%m-%d").to_string();
+            let start = parse_local_datetime(&date, "09:00").unwrap_or_else(|| now - 30 * 60);
+            let end = parse_local_datetime(&date, "10:00").unwrap_or_else(|| now - 30 * 60);
+            (start, end)
+        };
+        let (start_date, start_time) = local_date_and_time(start_ts);
+        let (end_date, end_time) = local_date_and_time(end_ts);
+        self.log_editor = Some(EntryEditor {
+            entry_id: None,
+            task_id: default_task,
+            start_date,
+            start_time,
+            end_date,
+            end_time,
+            running: false,
+            error: None,
+        });
+    }
+
+    /// Open the modal editor for an existing log entry.
+    pub fn open_edit_entry(&mut self, entry_id: u64) {
+        let Some(entry) = self.db.entries.iter().find(|e| e.id == entry_id).cloned() else {
+            return;
+        };
+        let now = now_ts();
+        let (start_date, start_time) = local_date_and_time(entry.start);
+        let (end_date, end_time) = local_date_and_time(entry.end.unwrap_or(now));
+        self.log_editor = Some(EntryEditor {
+            entry_id: Some(entry.id),
+            task_id: Some(entry.task_id),
+            start_date,
+            start_time,
+            end_date,
+            end_time,
+            running: entry.is_running(),
+            error: None,
+        });
+    }
+
+    /// Add (`entry_id = None`) or update a log entry, saving atomically.
+    pub fn save_log_entry(
+        &mut self,
+        entry_id: Option<u64>,
+        task_id: u64,
+        start: i64,
+        end: Option<i64>,
+    ) -> Result<(), String> {
+        if !self.db.tasks.iter().any(|t| t.id == task_id) {
+            return Err("Pick a project or subtask.".to_owned());
+        }
+        let now = now_ts();
+        if start > now + 60 {
+            return Err("Start cannot be in the future.".to_owned());
+        }
+        if let Some(end) = end {
+            if end <= start {
+                return Err("End must be after start.".to_owned());
+            }
+            if end > now + 60 {
+                return Err("End cannot be in the future.".to_owned());
+            }
+        }
+        match entry_id {
+            Some(id) => {
+                let Some(entry) = self.db.entries.iter_mut().find(|e| e.id == id) else {
+                    return Err("That entry no longer exists.".to_owned());
+                };
+                if !entry.is_running() && end.is_none() {
+                    return Err("A stopped entry needs an end time.".to_owned());
+                }
+                entry.task_id = task_id;
+                entry.start = start;
+                entry.end = end;
+            }
+            None => {
+                let Some(end) = end else {
+                    return Err("Choose an end time.".to_owned());
+                };
+                let id = self.db.alloc_id();
+                self.db.entries.push(TimeEntry {
+                    id,
+                    task_id,
+                    start,
+                    end: Some(end),
+                });
+            }
+        }
+        self.persist();
+        Ok(())
+    }
+
+    /// Remove one log entry (a running timer is stopped by removing it).
+    pub fn delete_log_entry(&mut self, id: u64) -> bool {
+        let before = self.db.entries.len();
+        self.db.entries.retain(|e| e.id != id);
+        if self.db.entries.len() == before {
+            return false;
+        }
+        self.persist();
+        true
     }
 
     /// Top-level, non-archived projects (Track tab).
@@ -981,6 +1443,8 @@ mod tests {
             new_project: String::new(),
             rename_id: None,
             rename_text: String::new(),
+            log_editor: None,
+            entry_delete: None,
             palette: Palette::fallback(),
             window_hidden: false,
             allow_close: false,
@@ -1095,6 +1559,84 @@ mod tests {
         app.delete_task(pid);
         assert!(app.db.tasks.is_empty());
         assert!(app.db.entries.is_empty());
+        assert!(!bar_state(&app).running);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn add_edit_and_remove_log_entries() {
+        let (mut app, dir) = test_app("log-edit");
+        app.add_task("P", None);
+        let pid = app.db.tasks[0].id;
+        app.add_task("S", Some(pid));
+        let sid = app.db.tasks[1].id;
+        let now = now_ts();
+        let start = now - 7200;
+        let end = now - 3600;
+
+        app.save_log_entry(None, sid, start, Some(end)).unwrap();
+        assert_eq!(app.db.entries.len(), 1);
+        let entry_id = app.db.entries[0].id;
+        assert_eq!(app.db.entries[0].task_id, sid);
+
+        // Invalid edits are rejected without touching the log.
+        assert!(app.save_log_entry(None, pid, end, Some(start)).is_err());
+        assert!(
+            app.save_log_entry(None, pid, now + 600, Some(now + 1200))
+                .is_err()
+        );
+        assert!(app.save_log_entry(None, 9999, start, Some(end)).is_err());
+        assert!(
+            app.save_log_entry(Some(entry_id), pid, start, None)
+                .is_err()
+        );
+        assert_eq!(app.db.entries.len(), 1);
+
+        // Edit the project, start and end, and check the file was updated.
+        let new_start = now - 5400;
+        let new_end = now - 1800;
+        app.save_log_entry(Some(entry_id), pid, new_start, Some(new_end))
+            .unwrap();
+        let saved = &app.db.entries[0];
+        assert_eq!(saved.task_id, pid);
+        assert_eq!(saved.start, new_start);
+        assert_eq!(saved.end, Some(new_end));
+        let reloaded = Db::load(&app.data_path);
+        assert_eq!(reloaded.entries.len(), 1);
+        assert_eq!(reloaded.entries[0].task_id, pid);
+        assert_eq!(reloaded.entries[0].start, new_start);
+        assert_eq!(reloaded.entries[0].end, Some(new_end));
+
+        assert!(app.delete_log_entry(entry_id));
+        assert!(!app.delete_log_entry(entry_id));
+        assert!(Db::load(&app.data_path).entries.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn running_entry_can_be_retimed_and_removed_with_bar_state() {
+        let (mut app, dir) = test_app("log-running");
+        app.add_task("P", None);
+        let pid = app.db.tasks[0].id;
+        app.add_task("S", Some(pid));
+        let sid = app.db.tasks[1].id;
+        app.start(pid);
+        let entry_id = app.db.entries[0].id;
+        assert!(bar_state(&app).running);
+
+        // Retiming/reassigning a running entry keeps it running.
+        let new_start = app.db.entries[0].start - 60;
+        app.save_log_entry(Some(entry_id), sid, new_start, None)
+            .unwrap();
+        assert!(app.db.entries[0].is_running());
+        assert_eq!(app.db.entries[0].task_id, sid);
+        let st = bar_state(&app);
+        assert!(st.running);
+        assert_eq!(st.task.as_deref(), Some("S"));
+
+        // Removing the running entry stops it on the bar immediately.
+        assert!(app.delete_log_entry(entry_id));
         assert!(!bar_state(&app).running);
         let _ = std::fs::remove_dir_all(dir);
     }

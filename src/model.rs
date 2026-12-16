@@ -1,4 +1,4 @@
-use chrono::{Local, NaiveDate, TimeZone};
+use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -45,6 +45,44 @@ pub fn day_of(ts: i64) -> NaiveDate {
         .single()
         .map(|d| d.date_naive())
         .unwrap_or_else(today)
+}
+
+/// Parse a local calendar date (`YYYY-MM-DD` or `YYYY/MM/DD`) and 24-hour
+/// `HH:MM` time into a local timestamp.
+pub fn parse_local_datetime(date: &str, time: &str) -> Option<i64> {
+    let date = date.trim();
+    let date = NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .or_else(|_| NaiveDate::parse_from_str(date, "%Y/%m/%d"))
+        .ok()?;
+    let (h, m) = time.trim().split_once(':')?;
+    let h: u32 = h.trim().parse().ok()?;
+    let m: u32 = m.trim().parse().ok()?;
+    let time = NaiveTime::from_hms_opt(h, m, 0)?;
+    let naive: NaiveDateTime = date.and_time(time);
+    Local
+        .from_local_datetime(&naive)
+        .earliest()
+        .map(|dt| dt.timestamp())
+}
+
+/// Split a local timestamp into `YYYY-MM-DD` and `HH:MM` editor fields.
+pub fn local_date_and_time(ts: i64) -> (String, String) {
+    match Local.timestamp_opt(ts, 0).single() {
+        Some(dt) => (
+            dt.format("%Y-%m-%d").to_string(),
+            dt.format("%H:%M").to_string(),
+        ),
+        None => (String::new(), String::new()),
+    }
+}
+
+/// Clock time `HH:MM` for a local timestamp.
+pub fn format_clock(ts: i64) -> String {
+    Local
+        .timestamp_opt(ts, 0)
+        .single()
+        .map(|dt| dt.format("%H:%M").to_string())
+        .unwrap_or_default()
 }
 
 /// 95 -> "1h 35m", 20 -> "20m", 0 -> "0m"
@@ -94,6 +132,19 @@ mod tests {
         };
         assert!(!stopped.is_running());
         assert_eq!(stopped.duration_secs(999), 100);
+    }
+
+    #[test]
+    fn parses_editor_date_and_time() {
+        let ts = parse_local_datetime("2026-12-10", "09:05").unwrap();
+        assert_eq!(
+            local_date_and_time(ts),
+            ("2026-12-10".into(), "09:05".into())
+        );
+        assert_eq!(format_clock(ts), "09:05");
+        assert!(parse_local_datetime("2026/12/10", "9:05").is_some());
+        assert!(parse_local_datetime("2026-12-10", "24:00").is_none());
+        assert!(parse_local_datetime("bad-date", "09:00").is_none());
     }
 
     #[test]

@@ -718,7 +718,7 @@ impl eframe::App for TrackerApp {
         let running_name = running_id.map(|id| self.task_name(id));
         let running_secs = self.running_secs(now);
 
-        // Top chrome: brand, tabs, live timer and help.
+        // Top chrome: tabs, live timer and help.
         egui::Panel::top("tabs")
             .frame(
                 egui::Frame::NONE
@@ -733,24 +733,6 @@ impl eframe::App for TrackerApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let wide = ui.available_width() >= 620.0;
-                    let (dot, _) =
-                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter()
-                        .circle_filled(dot.center(), 5.0, palette.soft_accent());
-                    ui.painter()
-                        .circle_filled(dot.center(), 2.5, palette.accent);
-                    if wide {
-                        ui.add_space(2.0);
-                        ui.label(
-                            egui::RichText::new("Task Time Tracker")
-                                .strong()
-                                .size(14.0 * palette.text_scale),
-                        );
-                        ui.add_space(14.0);
-                    } else {
-                        ui.add_space(4.0);
-                    }
                     for (tab, label) in [
                         (Tab::Track, "Track"),
                         (Tab::Log, "Log"),

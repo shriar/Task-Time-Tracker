@@ -20,9 +20,9 @@ small platform differences.
 - Quitting or a crash stops a running timer on exit or next start
 
 ## Omarchy (Linux)
-- **The running timer lives in the top bar** (bar widget `shriar.task-timer`):
-  a small timer icon, live `HH:MM:SS`, and the task name. It is hidden while
-  no timer runs. Click it to open the tracker; **right-click** stops the timer.
+- **The timer lives in the top bar** (bar widget `shriar.task-timer`):
+  a small timer icon with the live `HH:MM:SS` while a timer runs, and just the
+  icon when idle. Click it to open the tracker; **right-click** stops the timer.
   No separate mini-timer window is used on Omarchy.
 
   ![Timer in the Omarchy top bar](screenshot/bar.png)

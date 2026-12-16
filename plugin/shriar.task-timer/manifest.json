@@ -4,7 +4,7 @@
   "name": "Task Timer",
   "version": "1.0.0",
   "author": "shriar",
-  "description": "Shows the running Task Time Tracker timer in the bar",
+  "description": "Shows the Task Time Tracker timer in the bar; icon only while idle",
   "kinds": [
     "bar-widget"
   ],
@@ -13,7 +13,7 @@
   },
   "barWidget": {
     "displayName": "Task Timer",
-    "description": "Shows the running Task Time Tracker timer in the bar",
+    "description": "Shows the Task Time Tracker timer in the bar; icon only while idle",
     "category": "Tools",
     "allowMultiple": false,
     "defaultSection": "right"

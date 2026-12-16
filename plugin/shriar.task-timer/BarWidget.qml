@@ -18,16 +18,16 @@ BarWidget {
   readonly property string displayTask: root.taskName.length > 0
     ? root.taskName
     : strings.t("untitled")
-  readonly property string shortTask: root.displayTask.length > 22
-    ? root.displayTask.slice(0, 21) + "…"
-    : root.displayTask
   readonly property string elapsed: root.formatElapsed(Math.max(0, root.nowSecs - root.startedAt))
+  readonly property string icon: "󱎫"
 
   readonly property string runtimeDir: Quickshell.env("TASK_TIME_TRACKER_RUNTIME_DIR")
     || ((Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/task-time-tracker")
   readonly property string statePath: root.runtimeDir + "/state.json"
 
-  visible: root.timerRunning
+  // Always visible: shows the elapsed timer while running and just the icon
+  // when idle.
+  visible: true
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -98,8 +98,8 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     text: root.timerRunning
-      ? "󱎫 " + root.elapsed + (root.shortTask.length > 0 ? "  " + root.shortTask : "")
-      : ""
+      ? root.icon + " " + root.elapsed
+      : root.icon
     tooltipText: root.timerRunning
       ? strings.t("tooltip.running").arg(root.displayTask).arg(root.elapsed)
       : strings.t("tooltip.idle")

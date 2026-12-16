@@ -69,6 +69,43 @@ impl Palette {
     pub fn small(&self) -> f32 {
         13.0 * self.text_scale
     }
+
+    /// Colour blend: `t = 0` is `a`, `t = 1` is `b`.
+    pub fn mix(&self, a: Color32, b: Color32, t: f32) -> Color32 {
+        let t = t.clamp(0.0, 1.0);
+        let blend = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+        Color32::from_rgba_unmultiplied(
+            blend(a.r(), b.r()),
+            blend(a.g(), b.g()),
+            blend(a.b(), b.b()),
+            blend(a.a(), b.a()),
+        )
+    }
+
+    /// Slightly elevated surface used for cards and chrome.
+    pub fn card(&self) -> Color32 {
+        self.mix(self.panel, self.field, 0.55)
+    }
+
+    /// Quiet hairline border.
+    pub fn border(&self) -> Color32 {
+        self.mix(self.panel, self.faint, 0.35)
+    }
+
+    /// Accent-tinted surface for selected and active elements.
+    pub fn soft_accent(&self) -> Color32 {
+        self.mix(self.card(), self.accent, 0.16)
+    }
+
+    /// Red-tinted surface for quiet destructive actions.
+    pub fn soft_red(&self) -> Color32 {
+        self.mix(self.card(), self.red, 0.16)
+    }
+
+    /// Muted track colour for progress and share bars.
+    pub fn soft_track(&self) -> Color32 {
+        self.mix(self.card(), self.track, 0.36)
+    }
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> Color32 {
@@ -356,25 +393,75 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     } else {
         egui::Visuals::light()
     };
-    visuals.window_fill = p.bg;
+    visuals.window_fill = p.card();
+    visuals.window_stroke = egui::Stroke::new(1.0, p.border());
+    visuals.window_corner_radius = egui::CornerRadius::same(14);
+    visuals.window_shadow = egui::Shadow {
+        offset: [0, 12],
+        blur: 32,
+        spread: 0,
+        color: Color32::from_black_alpha(90),
+    };
+    visuals.menu_corner_radius = egui::CornerRadius::same(10);
+    visuals.popup_shadow = egui::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(70),
+    };
     visuals.panel_fill = p.panel;
     visuals.override_text_color = Some(p.text);
     visuals.extreme_bg_color = p.field;
     visuals.faint_bg_color = p.field;
-    visuals.selection.bg_fill = p.selected;
+    visuals.selection.bg_fill = p.mix(p.card(), p.accent, 0.35);
     visuals.selection.stroke = egui::Stroke::new(1.0, p.text);
     visuals.hyperlink_color = p.accent;
-    visuals.widgets.inactive.bg_fill = p.button;
-    visuals.widgets.inactive.weak_bg_fill = p.button;
-    visuals.widgets.hovered.bg_fill = p.hover;
-    visuals.widgets.hovered.weak_bg_fill = p.hover;
-    visuals.widgets.active.bg_fill = p.selected;
-    visuals.widgets.active.weak_bg_fill = p.selected;
-    visuals.widgets.open.bg_fill = p.selected;
-    visuals.widgets.open.weak_bg_fill = p.selected;
-    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, p.text);
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, p.text);
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, p.text);
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+
+    let widget_border = p.border();
+    for (widget, fill, hover, border, fg) in [
+        (
+            &mut visuals.widgets.noninteractive,
+            p.card(),
+            p.card(),
+            p.border(),
+            p.dim,
+        ),
+        (
+            &mut visuals.widgets.inactive,
+            p.field,
+            p.field,
+            widget_border,
+            p.text,
+        ),
+        (
+            &mut visuals.widgets.hovered,
+            p.hover,
+            p.hover,
+            p.mix(widget_border, p.accent, 0.45),
+            p.text,
+        ),
+        (
+            &mut visuals.widgets.active,
+            p.selected,
+            p.selected,
+            p.mix(widget_border, p.accent, 0.65),
+            p.text,
+        ),
+        (
+            &mut visuals.widgets.open,
+            p.selected,
+            p.selected,
+            p.mix(widget_border, p.accent, 0.65),
+            p.text,
+        ),
+    ] {
+        widget.bg_fill = fill;
+        widget.weak_bg_fill = hover;
+        widget.bg_stroke = egui::Stroke::new(1.0, border);
+        widget.fg_stroke = egui::Stroke::new(1.0, fg);
+        widget.corner_radius = egui::CornerRadius::same(8);
+    }
     style.visuals = visuals;
 
     let s = p.text_scale;
@@ -385,18 +472,22 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     );
     style.text_styles.insert(
         TextStyle::Button,
-        FontId::new(16.0 * s, FontFamily::Monospace),
+        FontId::new(15.0 * s, FontFamily::Monospace),
     );
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(22.0 * s, FontFamily::Monospace),
+        FontId::new(24.0 * s, FontFamily::Monospace),
     );
     style.text_styles.insert(
         TextStyle::Small,
         FontId::new(13.0 * s, FontFamily::Monospace),
     );
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(10.0, 6.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(12.0, 4.0);
+    style.spacing.scroll.floating = true;
+    style.spacing.scroll.bar_width = 8.0;
+    style.spacing.scroll.floating_width = 4.0;
+    style.spacing.scroll.bar_inner_margin = 4.0;
     ctx.set_style_of(theme, style);
 }
 

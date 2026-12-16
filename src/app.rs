@@ -23,59 +23,10 @@ pub enum Tab {
     Projects,
 }
 
-/// Shared horizontal inset for the top bar, content and bottom status bar so
-/// every left edge and right edge lines up.
-pub const CONTENT_MARGIN_X: i8 = 16;
-/// Shared height for tabs and action buttons.
-pub const CONTROL_HEIGHT: f32 = 28.0;
-
-/// Standard-height button with an optional minimum width (0 = fit text).
-pub fn button(ui: &mut egui::Ui, text: &str, min_width: f32) -> egui::Response {
-    ui.add(egui::Button::new(text).min_size(egui::vec2(min_width, CONTROL_HEIGHT)))
-}
-
-/// Standard-height selectable button (tabs, range toggles).
-pub fn selectable_button(
-    ui: &mut egui::Ui,
-    text: &str,
-    selected: bool,
-    min_width: f32,
-) -> egui::Response {
-    ui.add(egui::Button::selectable(selected, text).min_size(egui::vec2(min_width, CONTROL_HEIGHT)))
-}
-
-/// Fixed-size icon button with a hover tooltip.
-pub fn icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str, width: f32) -> bool {
-    ui.add(egui::Button::new(icon).min_size(egui::vec2(width, CONTROL_HEIGHT)))
-        .on_hover_text(tooltip)
-        .clicked()
-}
-
-/// Thin vertical accent bar.
-pub fn color_bar(ui: &mut egui::Ui, color: egui::Color32, height: f32) {
-    let (r, _) = ui.allocate_exact_size(egui::vec2(4.0, height), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(r, egui::CornerRadius::same(2), color);
-}
-
-/// Slim horizontal progress bar, fixed width.
-pub fn progress_bar(
-    ui: &mut egui::Ui,
-    frac: f32,
-    color: egui::Color32,
-    track: egui::Color32,
-    width: f32,
-) {
-    let h = 6.0;
-    let (r, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(r, egui::CornerRadius::same(3), track);
-    let w = r.width() * frac.clamp(0.0, 1.0);
-    if w >= 1.0 {
-        let fill = egui::Rect::from_min_size(r.min, egui::vec2(w.max(5.0), h));
-        p.rect_filled(fill, egui::CornerRadius::same(3), color);
-    }
-}
+use crate::ui_kit::{
+    self, CONTENT_MARGIN_X, CONTROL_HEIGHT, Kind, button, danger_button, ghost_button, icon_action,
+    nav_button, primary_button,
+};
 
 pub struct TrackerApp {
     pub db: Db,
@@ -306,47 +257,96 @@ impl TrackerApp {
     }
 
     fn overlays(&mut self, ctx: &egui::Context) {
+        let p = self.palette.clone();
         if self.confirm_quit {
-            egui::Window::new("Quit Task Time Tracker?")
-                .collapsible(false)
-                .resizable(false)
+            modal_scrim(ctx);
+            egui::Area::new(egui::Id::unique("quit-dialog"))
+                .order(egui::Order::Foreground)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label("A timer is still running. Quitting will stop it.");
-                    ui.horizontal(|ui| {
-                        if ui.button("Stop timer & quit").clicked() {
-                            self.quit_now(ctx);
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.confirm_quit = false;
-                        }
+                    modal_frame(&p).show(ui, |ui| {
+                        ui.set_width(360.0);
+                        ui.label(
+                            egui::RichText::new("Quit while timing?")
+                                .size(18.0 * p.text_scale)
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "A timer is still running. Quitting stops it and saves the time so far.",
+                            )
+                            .size(p.small())
+                            .color(p.dim),
+                        );
+                        ui.add_space(14.0);
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if primary_button(ui, &p, "Stop timer & quit", 0.0).clicked() {
+                                    self.quit_now(ctx);
+                                }
+                                if button(ui, &p, "Cancel", 0.0).clicked() {
+                                    self.confirm_quit = false;
+                                }
+                            },
+                        );
                     });
                 });
         }
         if self.show_help {
-            egui::Window::new("Keyboard shortcuts")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
-                    let rows = [
-                        ("1 – 4", "Switch tab"),
-                        ("Ctrl+Q", "Quit (asks first while a timer runs)"),
-                        ("Ctrl+H", "Hide the window; a running timer keeps counting"),
-                        ("?", "Show or hide this help"),
-                        ("Esc", "Close this help"),
-                    ];
-                    egui::Grid::new("shortcut-grid")
-                        .num_columns(2)
-                        .spacing([16.0, 6.0])
-                        .show(ui, |ui| {
-                            for (keys, action) in rows {
-                                ui.label(egui::RichText::new(keys).strong());
-                                ui.label(action);
-                                ui.end_row();
-                            }
+            let mut dismiss = false;
+            modal_scrim_clickable(ctx, &mut dismiss);
+            if dismiss {
+                self.show_help = false;
+            } else {
+                egui::Area::new(egui::Id::unique("help-dialog"))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .show(ctx, |ui| {
+                        modal_frame(&p).show(ui, |ui| {
+                            ui.set_width(420.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("Keyboard shortcuts")
+                                        .size(18.0 * p.text_scale)
+                                        .strong(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new("Esc to close")
+                                                .size(p.small())
+                                                .color(p.faint),
+                                        );
+                                    },
+                                );
+                            });
+                            ui.add_space(10.0);
+                            ui_kit::divider(ui, &p);
+                            ui.add_space(10.0);
+                            let rows = [
+                                ("1 – 4", "Switch tab"),
+                                ("Ctrl+Q", "Quit (asks if a timer is running)"),
+                                ("Ctrl+H", "Hide window (timer keeps running)"),
+                                ("?", "Toggle this help"),
+                                ("Esc", "Close this dialog"),
+                            ];
+                            egui::Grid::new("shortcut-grid")
+                                .num_columns(2)
+                                .spacing([14.0, 9.0])
+                                .show(ui, |ui| {
+                                    for (keys, action) in rows {
+                                        ui_kit::tag(ui, &p, keys, p.accent, p.soft_accent());
+                                        ui.label(action);
+                                        ui.end_row();
+                                    }
+                                });
                         });
-                });
+                    });
+            }
         }
     }
 
@@ -712,16 +712,17 @@ impl eframe::App for TrackerApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // One shared inset and control height keep the top nav, each tab's
-        // content and the bottom status bar aligned on the same grid.
         let palette = self.palette.clone();
-        let panel_fill = palette.panel;
+        let now = now_ts();
+        let running_id = self.running_task_id();
+        let running_name = running_id.map(|id| self.task_name(id));
+        let running_secs = self.running_secs(now);
 
-        // Top nav: Track | Log | Stats | Projects
+        // Top chrome: brand, tabs, live timer and help.
         egui::Panel::top("tabs")
             .frame(
                 egui::Frame::NONE
-                    .fill(panel_fill)
+                    .fill(palette.card())
                     .inner_margin(egui::Margin {
                         left: CONTENT_MARGIN_X,
                         right: CONTENT_MARGIN_X,
@@ -731,87 +732,98 @@ impl eframe::App for TrackerApp {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let wide = ui.available_width() >= 620.0;
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot.center(), 5.0, palette.soft_accent());
+                    ui.painter()
+                        .circle_filled(dot.center(), 2.5, palette.accent);
+                    if wide {
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new("Task Time Tracker")
+                                .strong()
+                                .size(14.0 * palette.text_scale),
+                        );
+                        ui.add_space(14.0);
+                    } else {
+                        ui.add_space(4.0);
+                    }
                     for (tab, label) in [
                         (Tab::Track, "Track"),
                         (Tab::Log, "Log"),
                         (Tab::Stats, "Stats"),
                         (Tab::Projects, "Projects"),
                     ] {
-                        if selectable_button(ui, label, self.tab == tab, 0.0).clicked() {
+                        if nav_button(ui, &palette, label, self.tab == tab, 0.0).clicked() {
                             self.tab = tab;
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icon_button(ui, "?", "Keyboard shortcuts", 32.0) {
+                        let room = ui.available_width();
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if icon_action(
+                            ui,
+                            &palette,
+                            "?",
+                            "Keyboard shortcuts (?)",
+                            CONTROL_HEIGHT,
+                            CONTROL_HEIGHT,
+                            Kind::Ghost,
+                        ) {
                             self.show_help = !self.show_help;
+                        }
+                        if room > 300.0 {
+                            if let (Some(name), Some(secs)) = (&running_name, running_secs) {
+                                running_chip(ui, &palette, name, secs);
+                            }
                         }
                     });
                 });
             });
 
-        // Bottom status bar: Today · This week · streak | window actions
+        // Footer: useful totals and window actions.
         egui::Panel::bottom("status")
             .frame(
                 egui::Frame::NONE
-                    .fill(panel_fill)
+                    .fill(palette.card())
                     .inner_margin(egui::Margin {
                         left: CONTENT_MARGIN_X,
                         right: CONTENT_MARGIN_X,
-                        top: 6,
-                        bottom: 6,
+                        top: 7,
+                        bottom: 7,
                     }),
             )
             .show(ui, |ui| {
-                let now = now_ts();
                 let streak = self.streak(now);
                 let streak_text = if streak == 1 {
-                    "1 day in a row".to_owned()
+                    "1 day".to_owned()
                 } else {
-                    format!("{streak} days in a row")
+                    format!("{streak} days")
                 };
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Today {}",
-                            format_hm(self.day_total(today(), now))
-                        ))
-                        .size(palette.small())
-                        .color(palette.dim),
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    footer_metric(
+                        ui,
+                        &palette,
+                        "Today",
+                        &format_hm(self.day_total(today(), now)),
                     );
-                    ui.label(
-                        egui::RichText::new("·")
-                            .size(palette.small())
-                            .color(palette.faint),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "This week {}",
-                            format_hm(self.week_total(now))
-                        ))
-                        .size(palette.small())
-                        .color(palette.dim),
-                    );
-                    ui.label(
-                        egui::RichText::new("·")
-                            .size(palette.small())
-                            .color(palette.faint),
-                    );
-                    ui.label(
-                        egui::RichText::new(streak_text)
-                            .size(palette.small())
-                            .color(palette.dim),
-                    );
+                    footer_dot(ui, &palette);
+                    footer_metric(ui, &palette, "This week", &format_hm(self.week_total(now)));
+                    footer_dot(ui, &palette);
+                    footer_metric(ui, &palette, "Streak", &streak_text);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if button(ui, "Quit", 0.0)
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if danger_button(ui, &palette, "Quit", 0.0, 26.0)
                             .on_hover_text("Quit (Ctrl+Q)")
                             .clicked()
                         {
                             self.request_quit(ui.ctx());
                         }
-                        if button(ui, "Hide", 0.0)
+                        if ghost_button(ui, &palette, "Hide", 0.0, 26.0)
                             .on_hover_text(
                                 "Hide the window; a running timer keeps counting (Ctrl+H)",
                             )
@@ -834,12 +846,12 @@ impl eframe::App for TrackerApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(panel_fill)
+                    .fill(palette.panel)
                     .inner_margin(egui::Margin {
                         left: CONTENT_MARGIN_X,
                         right: CONTENT_MARGIN_X,
-                        top: 12,
-                        bottom: 12,
+                        top: 16,
+                        bottom: 14,
                     }),
             )
             .show(ui, |ui| match tab {
@@ -863,6 +875,107 @@ impl eframe::App for TrackerApp {
         #[cfg(target_os = "linux")]
         ipc::cleanup();
     }
+}
+
+fn modal_frame(p: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.card())
+        .stroke(egui::Stroke::new(1.0, p.border()))
+        .corner_radius(egui::CornerRadius::same(14))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 12],
+            blur: 36,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(120),
+        })
+        .inner_margin(egui::Margin {
+            left: 18,
+            right: 18,
+            top: 16,
+            bottom: 16,
+        })
+}
+
+fn modal_scrim(ctx: &egui::Context) {
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::unique("modal-scrim"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
+        });
+}
+
+fn modal_scrim_clickable(ctx: &egui::Context, clicked: &mut bool) {
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::unique("modal-scrim"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter()
+                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
+            if resp.clicked() {
+                *clicked = true;
+            }
+        });
+}
+
+fn short_name(name: &str, max_chars: usize) -> String {
+    if name.chars().count() <= max_chars {
+        return name.to_owned();
+    }
+    let mut out: String = name.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn running_chip(ui: &mut egui::Ui, p: &Palette, name: &str, secs: i64) {
+    let name = short_name(name, 18);
+    egui::Frame::new()
+        .fill(p.soft_accent())
+        .stroke(egui::Stroke::new(1.0, p.mix(p.card(), p.accent, 0.32)))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin {
+            left: 9,
+            right: 9,
+            top: 4,
+            bottom: 4,
+        })
+        .show(ui, |ui| {
+            // The top bar lays out right-to-left, so emit the chip's parts in
+            // reverse: timer, name, then dot, which reads dot · name · timer.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(
+                    egui::RichText::new(format_hms(secs))
+                        .size(p.small())
+                        .strong()
+                        .color(p.accent),
+                );
+                ui.label(egui::RichText::new(name).size(p.small()).color(p.text));
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.0, p.accent);
+            });
+        });
+}
+
+fn footer_metric(ui: &mut egui::Ui, p: &Palette, label: &str, value: &str) {
+    ui.label(egui::RichText::new(label).size(p.small()).color(p.dim));
+    ui.label(
+        egui::RichText::new(value)
+            .size(p.small())
+            .strong()
+            .color(p.text),
+    );
+}
+
+fn footer_dot(ui: &mut egui::Ui, p: &Palette) {
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new("·").size(p.small()).color(p.faint));
+    ui.add_space(2.0);
 }
 
 #[cfg(test)]

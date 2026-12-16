@@ -14,6 +14,7 @@ mod theme;
 mod tray;
 mod ui_graph;
 mod ui_history;
+mod ui_kit;
 #[cfg(windows)]
 mod ui_mini;
 mod ui_projects;

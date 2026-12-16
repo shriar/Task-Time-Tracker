@@ -62,3 +62,48 @@ pub fn format_hms(secs: i64) -> String {
     let s = secs.max(0);
     format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Local, TimeZone};
+
+    #[test]
+    fn formats_durations() {
+        assert_eq!(format_hm(0), "0m");
+        assert_eq!(format_hm(95), "1m");
+        assert_eq!(format_hm(3600), "1h 00m");
+        assert_eq!(format_hm(5700), "1h 35m");
+        assert_eq!(format_hms(3723), "01:02:03");
+        assert_eq!(format_hms(0), "00:00:00");
+    }
+
+    #[test]
+    fn entry_duration_uses_end_or_now() {
+        let running = TimeEntry {
+            id: 1,
+            task_id: 1,
+            start: 100,
+            end: None,
+        };
+        assert!(running.is_running());
+        assert_eq!(running.duration_secs(130), 30);
+        let stopped = TimeEntry {
+            end: Some(200),
+            ..running.clone()
+        };
+        assert!(!stopped.is_running());
+        assert_eq!(stopped.duration_secs(999), 100);
+    }
+
+    #[test]
+    fn day_of_uses_local_date() {
+        let d = Local::now().date_naive();
+        let ts = Local
+            .from_local_datetime(&d.and_hms_opt(12, 0, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .timestamp();
+        assert_eq!(day_of(ts), d);
+    }
+}

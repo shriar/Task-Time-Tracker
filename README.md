@@ -1,36 +1,88 @@
 # Task Time Tracker
 
-Minimal desktop time tracker in Rust (`eframe`/`egui`, warm dark theme).
+Minimal desktop time tracker in Rust (`eframe`/`egui`) that follows the
+desktop theme. One codebase builds for **Omarchy/Linux** and **Windows** with
+small platform differences.
 
-![Track tab with running timer and mini timer window](screenshot/track.png)
+![Track tab on Omarchy](screenshot/track.png)
 
 ## Features
-- Projects + subtasks — add, **rename**, **archive**/unarchive, delete
+- Projects + subtasks — add, **rename**, **complete**, **archive**/unarchive, delete
   (archived projects hide from Track but keep their Log & Stats history)
 - One active timer at a time (starting another auto-stops the current one)
 - Live elapsed counter, per-project today + average, progress bars
 - **Track / Log / Stats / Projects** tabs, 7-day / 30-day charts
 - Bottom status bar: Today · This week · N days in a row
+- Keyboard shortcuts: `1`–`4` tabs, `Ctrl+Q` quit (asks first while a timer
+  runs), `Ctrl+H` hide, `?`/`F1` shortcut help, `Esc` close help
+- Closing the window hides it while a running timer keeps counting; quit from
+  the **Quit** button, `Ctrl+Q`, or `task-time-tracker quit`
+- Quitting or a crash stops a running timer on exit or next start
+
+## Omarchy (Linux)
+- **The running timer lives in the top bar** (bar widget `shriar.task-timer`):
+  a small timer icon, live `HH:MM:SS`, and the task name. It is hidden while
+  no timer runs. Click it to open the tracker; **right-click** stops the timer.
+  No separate mini-timer window is used on Omarchy.
+
+  ![Timer in the Omarchy top bar](screenshot/bar.png)
+- **Follows the desktop theme live**: colors come from
+  `~/.local/state/omarchy/current/theme/colors.toml` (dark and light themes),
+  text size from `shell.toml`'s `base-size` (with the user's own
+  `~/.config/omarchy/shell.toml` override), and the app watches for changes.
+- Single instance: launching again (or clicking the bar timer) focuses the
+  existing window.
+
+### Install on Omarchy
+Requires Rust (`rustup` installs it without sudo: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`), or `omarchy pkg add rust`.
+
+```bash
+./install.sh
+```
+This builds a release binary and installs:
+- `~/.local/bin/task-time-tracker`
+- `~/.local/share/applications/task-time-tracker.desktop` (app launcher entry)
+- `~/.local/share/icons/hicolor/scalable/apps/task-time-tracker.svg`
+- the bar widget in `~/.config/omarchy/plugins/shriar.task-timer/`
+- puts the widget on the bar's right section the first time (via
+  `omarchy bar put shriar.task-timer --section right`)
+
+### Command line (works with no display)
+```bash
+task-time-tracker               # open/show the window
+task-time-tracker stop          # stop the running timer (also right-click on the bar timer)
+task-time-tracker quit          # quit the app (stops its timer)
+task-time-tracker status        # text summary
+task-time-tracker status --json # machine-readable summary
+task-time-tracker --version
+task-time-tracker --help
+```
+
+### Data
+- `~/.local/share/task-time-tracker/tasks_data.json` (`$XDG_DATA_HOME` honored)
+- Atomic writes (temp file + fsync + rename)
+- Runtime state for the bar widget lives in
+  `$XDG_RUNTIME_DIR/task-time-tracker/state.json`
+- On Windows the data file still sits next to the executable.
+
+## Windows
+The Windows build keeps the original behavior:
 - **Floating always-on-top mini timer** (Show/Hide from the Track tab)
 - **System tray icon** — beige when idle, **red** while a timer runs
   (tooltip shows the running task); left-click toggles the window,
   right-click menu has Show + Quit; X minimizes to tray
-- Closing the app auto-stops a running timer; a timer left running by a
-  crash is stopped on next start
+- Data file `tasks_data.json` next to the `.exe`
 
-## Data
-- Single file `tasks_data.json` in the **same folder as the `.exe`**
-- Atomic writes (temp file + rename), plain JSON — copy it to back up
-
-## Run / Build
+Build:
 ```powershell
-$env:Path = "D:\Rust\cargo\bin;$env:Path"
-cargo run            # debug exe: target\debug\task-tracker.exe
-cargo build --release  # release exe: target\release\task-tracker.exe
+cargo build --release  # target\release\task-time-tracker.exe
 ```
-Copy the release `.exe` anywhere — `tasks_data.json` is created next to it
-on first save. No console window in release builds.
 
-## Toolchain (this machine)
-- Rust stable `x86_64-pc-windows-gnu` in `D:\Rust` (`CARGO_HOME`/`RUSTUP_HOME`)
-- Linker from WinLibs MinGW in `D:\mingw64\mingw64\bin` (on PATH)
+## Build & test
+```bash
+cargo build --release
+cargo test
+```
+Rust dependencies: `eframe`/`egui`, `chrono`, `serde`/`serde_json`; on Linux
+only, `notify` (theme watcher) and the Omarchy bar widget (QML). On Windows
+only, `tray-icon`.

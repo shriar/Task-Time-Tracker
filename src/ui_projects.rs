@@ -1,10 +1,13 @@
 use eframe::egui;
 
-use crate::app::{DIM, TrackerApp, color_bar, color_for_task};
+use crate::app::{TrackerApp, color_bar};
 
 /// Projects tab: add / rename / archive / unarchive / delete.
 /// Archived projects are hidden from Track but keep their Log & Stats history.
 pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
+    let dim = app.palette.dim;
+    let small = app.palette.small();
+
     ui.heading("Projects");
     ui.separator();
 
@@ -28,8 +31,8 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
     if active.is_empty() {
         ui.label(
             egui::RichText::new("No active projects.")
-                .size(13.0)
-                .color(DIM),
+                .size(small)
+                .color(dim),
         );
     }
     for task in active {
@@ -44,14 +47,14 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
     ui.label(egui::RichText::new("Archived").strong());
     ui.label(
         egui::RichText::new("Hidden from Track. History in Log & Stats is kept.")
-            .size(13.0)
-            .color(DIM),
+            .size(small)
+            .color(dim),
     );
     if archived.is_empty() {
         ui.label(
             egui::RichText::new("Nothing archived.")
-                .size(13.0)
-                .color(DIM),
+                .size(small)
+                .color(dim),
         );
     }
     for task in archived {
@@ -71,11 +74,14 @@ fn task_row(
     is_sub: bool,
     n_subs: usize,
 ) {
+    let dim = app.palette.dim;
+    let small = app.palette.small();
+
     // Inline rename editor.
     if app.rename_id == Some(id) {
         ui.horizontal(|ui| {
             if is_sub {
-                ui.label(egui::RichText::new("      └").size(13.0).color(DIM));
+                ui.label(egui::RichText::new("      └").size(small).color(dim));
             }
             ui.text_edit_singleline(&mut app.rename_text);
             if ui.button("Save").clicked() {
@@ -90,22 +96,23 @@ fn task_row(
         return;
     }
 
+    let color = app.palette.task_color(id);
     ui.horizontal(|ui| {
         if is_sub {
-            ui.label(egui::RichText::new("      └").size(13.0).color(DIM));
-            color_bar(ui, DIM, 20.0);
+            ui.label(egui::RichText::new("      └").size(small).color(dim));
+            color_bar(ui, dim, 20.0);
         } else {
-            color_bar(ui, color_for_task(id), 22.0);
+            color_bar(ui, color, 22.0);
         }
-        let name_text = if archived && !is_sub {
-            format!("{} [completed]", name)
-        } else if archived {
+        let name_text = if archived {
             format!("{} [completed]", name)
         } else {
             name.to_owned()
         };
+        // 15.0 keeps subtask/archived rows slightly quieter than headings.
+        let row_size = 15.0 * app.palette.text_scale;
         if is_sub || archived {
-            ui.label(egui::RichText::new(name_text).size(15.0).color(DIM));
+            ui.label(egui::RichText::new(name_text).size(row_size).color(dim));
         } else {
             ui.label(egui::RichText::new(name_text).strong());
             if n_subs > 0 {
@@ -115,8 +122,8 @@ fn task_row(
                         n_subs,
                         if n_subs == 1 { "" } else { "s" }
                     ))
-                    .size(13.0)
-                    .color(DIM),
+                    .size(small)
+                    .color(dim),
                 );
             }
         }

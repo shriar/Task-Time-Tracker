@@ -6,8 +6,14 @@ use eframe::egui;
 
 use crate::model::*;
 use crate::store::*;
-use crate::tray::{self, MENU_QUIT, MENU_SHOW, AppTray};
-use crate::{ui_graph, ui_history, ui_mini, ui_projects, ui_today};
+use crate::theme::{self, Palette};
+#[cfg(windows)]
+use crate::tray::{self, AppTray, MENU_QUIT, MENU_SHOW};
+#[cfg(windows)]
+use crate::ui_mini;
+#[cfg(target_os = "linux")]
+use crate::{ipc, state};
+use crate::{ui_graph, ui_history, ui_projects, ui_today};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -15,32 +21,6 @@ pub enum Tab {
     Log,
     Stats,
     Projects,
-}
-
-/// Warm dark palette (matches reference: near-black bg, beige text).
-pub const BEIGE: egui::Color32 = egui::Color32::from_rgb(231, 220, 200);
-pub const DIM: egui::Color32 = egui::Color32::from_rgb(168, 152, 128);
-pub const FAINT: egui::Color32 = egui::Color32::from_rgb(110, 100, 86);
-pub const BG: egui::Color32 = egui::Color32::from_rgb(26, 23, 19);
-pub const FIELD_BG: egui::Color32 = egui::Color32::from_rgb(42, 37, 31);
-pub const BTN_BG: egui::Color32 = egui::Color32::from_rgb(52, 46, 38);
-pub const BTN_HOVER: egui::Color32 = egui::Color32::from_rgb(74, 63, 48);
-pub const SELECT: egui::Color32 = egui::Color32::from_rgb(74, 63, 48);
-pub const TRACK_BG: egui::Color32 = egui::Color32::from_rgb(58, 53, 45);
-pub const GOLD: egui::Color32 = egui::Color32::from_rgb(212, 175, 105);
-
-/// Per-project accent bar colors, assigned by id.
-pub const TASK_COLORS: [egui::Color32; 6] = [
-    egui::Color32::from_rgb(66, 135, 245),  // blue
-    egui::Color32::from_rgb(235, 98, 52),   // orange
-    egui::Color32::from_rgb(32, 178, 120),  // green
-    egui::Color32::from_rgb(230, 168, 40),  // yellow
-    egui::Color32::from_rgb(165, 110, 230), // purple
-    egui::Color32::from_rgb(60, 190, 200),  // teal
-];
-
-pub fn color_for_task(id: u64) -> egui::Color32 {
-    TASK_COLORS[(id as usize) % TASK_COLORS.len()]
 }
 
 /// Thin vertical accent bar.
@@ -51,11 +31,17 @@ pub fn color_bar(ui: &mut egui::Ui, color: egui::Color32, height: f32) {
 }
 
 /// Slim horizontal progress bar, fixed width.
-pub fn progress_bar(ui: &mut egui::Ui, frac: f32, color: egui::Color32, width: f32) {
+pub fn progress_bar(
+    ui: &mut egui::Ui,
+    frac: f32,
+    color: egui::Color32,
+    track: egui::Color32,
+    width: f32,
+) {
     let h = 6.0;
     let (r, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
     let p = ui.painter();
-    p.rect_filled(r, egui::CornerRadius::same(3), TRACK_BG);
+    p.rect_filled(r, egui::CornerRadius::same(3), track);
     let w = r.width() * frac.clamp(0.0, 1.0);
     if w >= 1.0 {
         let fill = egui::Rect::from_min_size(r.min, egui::vec2(w.max(5.0), h));
@@ -71,52 +57,36 @@ pub struct TrackerApp {
     pub sub_name: String,
     pub history_date: NaiveDate,
     pub graph_days: i64,
-    pub mini_visible: bool,
     pub new_project: String,
     pub rename_id: Option<u64>,
     pub rename_text: String,
-    pub tray: Option<AppTray>,
-    pub tray_showing: bool,
+    pub palette: Palette,
+    /// True while the window is hidden (to the tray on Windows, or to the
+    /// Omarchy bar) but the app keeps running so a timer keeps counting.
+    pub window_hidden: bool,
+    /// Set right before asking eframe to close the window for real.
     pub allow_close: bool,
+    pub confirm_quit: bool,
+    pub show_help: bool,
+    #[cfg(windows)]
+    pub mini_visible: bool,
+    #[cfg(windows)]
+    pub tray: Option<AppTray>,
+    #[cfg(windows)]
     pub tray_was_running: bool,
+    #[cfg(target_os = "linux")]
+    pub ipc_rx: Option<std::sync::mpsc::Receiver<ipc::Command>>,
+    #[cfg(target_os = "linux")]
+    pub theme_rx: Option<std::sync::mpsc::Receiver<Palette>>,
+    #[cfg(target_os = "linux")]
+    pub state_path: PathBuf,
 }
 
 impl TrackerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // Monospace type, slightly larger, warm dark theme.
-        let mut style = (*cc.egui_ctx.style_of(egui::Theme::Dark)).clone();
-        use egui::{FontFamily, FontId, TextStyle};
-        style.text_styles.insert(
-            TextStyle::Body,
-            FontId::new(16.0, FontFamily::Monospace),
-        );
-        style.text_styles.insert(
-            TextStyle::Button,
-            FontId::new(16.0, FontFamily::Monospace),
-        );
-        style.text_styles.insert(
-            TextStyle::Heading,
-            FontId::new(22.0, FontFamily::Monospace),
-        );
-        style.text_styles.insert(
-            TextStyle::Small,
-            FontId::new(13.0, FontFamily::Monospace),
-        );
-        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        style.spacing.button_padding = egui::vec2(10.0, 6.0);
-        cc.egui_ctx.set_style_of(egui::Theme::Dark, style);
-
-        let mut visuals = egui::Visuals::dark();
-        visuals.window_fill = BG;
-        visuals.panel_fill = BG;
-        visuals.override_text_color = Some(BEIGE);
-        visuals.extreme_bg_color = FIELD_BG;
-        visuals.selection.bg_fill = SELECT;
-        visuals.hyperlink_color = GOLD;
-        visuals.widgets.inactive.bg_fill = BTN_BG;
-        visuals.widgets.hovered.bg_fill = BTN_HOVER;
-        visuals.widgets.active.bg_fill = SELECT;
-        cc.egui_ctx.set_visuals(visuals);
+        let palette = theme::load();
+        theme::install_fonts(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx, &palette);
 
         let data_path = data_path();
         let mut db = Db::load(&data_path);
@@ -131,6 +101,7 @@ impl TrackerApp {
         if dirty {
             db.save(&data_path);
         }
+
         // Screenshot/testing hook: TASK_TRACKER_TAB=track|log|stats|projects
         let tab = std::env::var("TASK_TRACKER_TAB")
             .ok()
@@ -141,7 +112,8 @@ impl TrackerApp {
                 _ => Some(Tab::Track),
             })
             .unwrap_or(Tab::Track);
-        Self {
+
+        let app = Self {
             db,
             data_path,
             tab,
@@ -149,52 +121,88 @@ impl TrackerApp {
             sub_name: String::new(),
             history_date: today(),
             graph_days: 7,
-            mini_visible: false,
             new_project: String::new(),
             rename_id: None,
             rename_text: String::new(),
-            tray: AppTray::new(),
-            tray_showing: true,
+            palette,
+            window_hidden: false,
             allow_close: false,
+            confirm_quit: false,
+            show_help: false,
+            #[cfg(windows)]
+            mini_visible: false,
+            #[cfg(windows)]
+            tray: AppTray::new(),
+            #[cfg(windows)]
             tray_was_running: false,
-        }
+            #[cfg(target_os = "linux")]
+            ipc_rx: ipc::serve(cc.egui_ctx.clone()),
+            #[cfg(target_os = "linux")]
+            theme_rx: theme::watch(cc.egui_ctx.clone()),
+            #[cfg(target_os = "linux")]
+            state_path: state::state_path(),
+        };
+        #[cfg(target_os = "linux")]
+        app.sync_bar_state();
+        app
     }
 
     fn persist(&self) {
         self.db.save(&self.data_path);
+        #[cfg(target_os = "linux")]
+        self.sync_bar_state();
+    }
+
+    /// Publish the running timer for the Omarchy bar widget.
+    #[cfg(target_os = "linux")]
+    fn sync_bar_state(&self) {
+        let state = match self.db.entries.iter().find(|e| e.is_running()) {
+            Some(entry) => {
+                state::BarState::running(self.task_name(entry.task_id), entry.task_id, entry.start)
+            }
+            None => state::BarState::idle(),
+        };
+        if let Err(err) = state::write_state_to(&self.state_path, &state) {
+            eprintln!("task-time-tracker: could not write bar state: {err}");
+        }
     }
 
     fn set_window_visible(&mut self, ctx: &egui::Context, visible: bool) {
-        crate::tray::log_line(&format!("tray: set_visible({})", visible));
-        self.tray_showing = visible;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
-        if let Some(t) = &self.tray {
-            t.set_shown(visible);
+        self.window_hidden = !visible;
+        // On Omarchy, park the window on a private Hyprland special workspace
+        // while hidden so it can be restored later (Wayland cannot unminimize).
+        #[cfg(target_os = "linux")]
+        if visible {
+            crate::hypr::show_window();
+        } else {
+            crate::hypr::hide_window();
+        }
+        #[cfg(windows)]
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
+            if let Some(tray) = &self.tray {
+                tray.set_shown(visible);
+            }
+        }
+        if visible {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
 
+    #[cfg(windows)]
     fn poll_tray(&mut self, ctx: &egui::Context) {
-        // X button minimizes to tray instead of quitting.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            crate::tray::log_line("tray: X pressed -> hide to tray");
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.set_window_visible(ctx, false);
-        }
         // Tray menu clicks (menu only offers Show + Quit).
         for id in tray::poll_menu() {
-            crate::tray::log_line(&format!("tray: menu event '{}'", id));
             if id == MENU_SHOW {
                 self.set_window_visible(ctx, true);
             } else if id == MENU_QUIT {
-                crate::tray::log_line("tray: quit requested");
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
         // Left-click toggles the window.
         if tray::poll_left_click() {
-            crate::tray::log_line("tray: left click -> toggle");
-            let visible = !self.tray_showing;
+            let visible = self.window_hidden;
             self.set_window_visible(ctx, visible);
         }
         // Icon color follows the timer state.
@@ -214,6 +222,103 @@ impl TrackerApp {
                 };
                 t.set_running(running, &tip);
             }
+        }
+    }
+
+    fn request_quit(&mut self, ctx: &egui::Context) {
+        if self.running_task_id().is_some() {
+            self.confirm_quit = true;
+        } else {
+            self.quit_now(ctx);
+        }
+    }
+
+    fn quit_now(&mut self, ctx: &egui::Context) {
+        self.allow_close = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.confirm_quit {
+                self.confirm_quit = false;
+            } else if self.show_help {
+                self.show_help = false;
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
+            self.request_quit(ctx);
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::H)) {
+            self.set_window_visible(ctx, false);
+        }
+        // Bare keys must not fire while the user is typing in a text field.
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F1))
+            || ctx.input(|i| i.key_pressed(egui::Key::Questionmark))
+        {
+            self.show_help = !self.show_help;
+        }
+        if !self.show_help && !self.confirm_quit {
+            if ctx.input(|i| i.key_pressed(egui::Key::Num1)) {
+                self.tab = Tab::Track;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num2)) {
+                self.tab = Tab::Log;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num3)) {
+                self.tab = Tab::Stats;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Num4)) {
+                self.tab = Tab::Projects;
+            }
+        }
+    }
+
+    fn overlays(&mut self, ctx: &egui::Context) {
+        if self.confirm_quit {
+            egui::Window::new("Quit Task Time Tracker?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label("A timer is still running. Quitting will stop it.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Stop timer & quit").clicked() {
+                            self.quit_now(ctx);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.confirm_quit = false;
+                        }
+                    });
+                });
+        }
+        if self.show_help {
+            egui::Window::new("Keyboard shortcuts")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    let rows = [
+                        ("1 – 4", "Switch tab"),
+                        ("Ctrl+Q", "Quit (asks first while a timer runs)"),
+                        ("Ctrl+H", "Hide the window; a running timer keeps counting"),
+                        ("?", "Show or hide this help"),
+                        ("Esc", "Close this help"),
+                    ];
+                    egui::Grid::new("shortcut-grid")
+                        .num_columns(2)
+                        .spacing([16.0, 6.0])
+                        .show(ui, |ui| {
+                            for (keys, action) in rows {
+                                ui.label(egui::RichText::new(keys).strong());
+                                ui.label(action);
+                                ui.end_row();
+                            }
+                        });
+                });
         }
     }
 
@@ -251,10 +356,14 @@ impl TrackerApp {
 
     pub fn stop_running(&mut self) {
         let now = now_ts();
+        let mut stopped = false;
         for e in self.db.entries.iter_mut().filter(|e| e.is_running()) {
             e.end = Some(now);
+            stopped = true;
         }
-        self.persist();
+        if stopped {
+            self.persist();
+        }
     }
 
     pub fn add_task(&mut self, name: &str, parent_id: Option<u64>) {
@@ -456,7 +565,9 @@ impl TrackerApp {
     /// Monday-start week containing today.
     pub fn week_total(&self, now: i64) -> i64 {
         let dow = today().weekday().num_days_from_monday() as u64;
-        let start = today().checked_sub_days(Days::new(dow)).unwrap_or_else(today);
+        let start = today()
+            .checked_sub_days(Days::new(dow))
+            .unwrap_or_else(today);
         (0..7)
             .filter_map(|i| start.checked_add_days(Days::new(i)))
             .map(|d| self.day_total(d, now))
@@ -511,51 +622,135 @@ impl TrackerApp {
 }
 
 impl eframe::App for TrackerApp {
+    /// Runs before every frame, and also while the window is hidden whenever
+    /// something asks for a repaint (IPC command, theme change, tray tick).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(rx) = &self.theme_rx {
+                let mut latest = None;
+                while let Ok(p) = rx.try_recv() {
+                    latest = Some(p);
+                }
+                if let Some(p) = latest {
+                    self.palette = p;
+                    theme::apply(ctx, &self.palette);
+                }
+            }
+            let mut commands = Vec::new();
+            if let Some(rx) = &self.ipc_rx {
+                while let Ok(c) = rx.try_recv() {
+                    commands.push(c);
+                }
+            }
+            for command in commands {
+                match command {
+                    ipc::Command::Show => self.set_window_visible(ctx, true),
+                    ipc::Command::Stop => self.stop_running(),
+                    ipc::Command::Quit => {
+                        self.allow_close = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        self.poll_tray(ctx);
+
+        // The X button hides the window (to the tray or the bar) so a running
+        // timer keeps counting; quit through the explicit actions instead.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.set_window_visible(ctx, false);
+        }
+
+        if !self.window_hidden {
+            self.handle_shortcuts(ctx);
+        }
+
+        // Keep the live counter ticking while visible, and keep processing
+        // tray events on Windows (where they are polled, not socket-driven).
+        if cfg!(windows) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        } else if !self.window_hidden {
+            let ms = if self.running_task_id().is_some() {
+                250
+            } else {
+                1000
+            };
+            ctx.request_repaint_after(std::time::Duration::from_millis(ms));
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Steady heartbeat (4x/sec): cheap for this UI, and it guarantees
-        // tray menu / left-click events are processed even when the window
-        // is idle or hidden in the tray. Also drives the live timer.
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(250));
-
-        // Tray events: X minimizes to tray, icon color follows timer.
-        self.poll_tray(&ui.ctx().clone());
-
         // Top nav: Track | Log | Stats | Projects
+        let palette = self.palette.clone();
         egui::Panel::top("tabs").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Track, "Track");
                 ui.selectable_value(&mut self.tab, Tab::Log, "Log");
                 ui.selectable_value(&mut self.tab, Tab::Stats, "Stats");
                 ui.selectable_value(&mut self.tab, Tab::Projects, "Projects");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("?")
+                        .on_hover_text("Keyboard shortcuts")
+                        .clicked()
+                    {
+                        self.show_help = !self.show_help;
+                    }
+                });
             });
         });
 
-        // Bottom status bar: Today | This week | streak
+        // Bottom status bar: Today | This week | streak | window actions
         egui::Panel::bottom("status").show(ui, |ui| {
             let now = now_ts();
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(format!("Today {}", format_hm(self.day_total(today(), now))))
-                        .size(13.0)
-                        .color(DIM),
+                    egui::RichText::new(format!(
+                        "Today {}",
+                        format_hm(self.day_total(today(), now))
+                    ))
+                    .size(palette.small())
+                    .color(palette.dim),
                 );
                 ui.label(
                     egui::RichText::new(format!("This week {}", format_hm(self.week_total(now))))
-                        .size(13.0)
-                        .color(DIM),
+                        .size(palette.small())
+                        .color(palette.dim),
                 );
                 ui.label(
                     egui::RichText::new(format!("{} days in a row", self.streak(now)))
-                        .size(13.0)
-                        .color(DIM),
+                        .size(palette.small())
+                        .color(palette.dim),
                 );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("Quit")
+                        .on_hover_text("Quit (Ctrl+Q)")
+                        .clicked()
+                    {
+                        self.request_quit(ui.ctx());
+                    }
+                    if ui
+                        .small_button("Hide")
+                        .on_hover_text("Hide the window; a running timer keeps counting (Ctrl+H)")
+                        .clicked()
+                    {
+                        self.set_window_visible(ui.ctx(), false);
+                    }
+                });
             });
         });
 
-        // Floating always-on-top mini timer (separate OS window).
-        let ctx = ui.ctx().clone();
-        ui_mini::show(self, &ctx);
+        // Floating always-on-top mini timer (Windows only).
+        #[cfg(windows)]
+        {
+            let ctx = ui.ctx().clone();
+            ui_mini::show(self, &ctx);
+        }
 
         let tab = self.tab;
         egui::CentralPanel::default().show(ui, |ui| match tab {
@@ -564,6 +759,9 @@ impl eframe::App for TrackerApp {
             Tab::Stats => ui_graph::show(self, ui),
             Tab::Projects => ui_projects::show(self, ui),
         });
+
+        let ctx = ui.ctx().clone();
+        self.overlays(&ctx);
     }
 
     /// Closing the app stops a running timer so it can't inflate overnight.
@@ -573,5 +771,208 @@ impl eframe::App for TrackerApp {
             e.end = Some(now);
         }
         self.persist();
+        #[cfg(target_os = "linux")]
+        ipc::cleanup();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Local, TimeZone};
+
+    fn test_app(tag: &str) -> (TrackerApp, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ttt-app-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let data_path = dir.join("data/tasks_data.json");
+        let app = TrackerApp {
+            db: Db::load(&data_path),
+            data_path,
+            tab: Tab::Track,
+            sub_for: None,
+            sub_name: String::new(),
+            history_date: today(),
+            graph_days: 7,
+            new_project: String::new(),
+            rename_id: None,
+            rename_text: String::new(),
+            palette: Palette::fallback(),
+            window_hidden: false,
+            allow_close: false,
+            confirm_quit: false,
+            show_help: false,
+            #[cfg(windows)]
+            mini_visible: false,
+            #[cfg(windows)]
+            tray: None,
+            #[cfg(windows)]
+            tray_was_running: false,
+            #[cfg(target_os = "linux")]
+            ipc_rx: None,
+            #[cfg(target_os = "linux")]
+            theme_rx: None,
+            #[cfg(target_os = "linux")]
+            state_path: dir.join("state/state.json"),
+        };
+        (app, dir)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn bar_state(app: &TrackerApp) -> state::BarState {
+        let text = std::fs::read_to_string(&app.state_path).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn add_rename_reload() {
+        let (mut app, dir) = test_app("crud");
+        app.add_task("  Alpha  ", None);
+        let pid = app.db.tasks[0].id;
+        app.add_task("Sub", Some(pid));
+        app.rename_task(pid, "Beta");
+        assert_eq!(app.task_name(pid), "Beta");
+        assert_eq!(app.subtasks(pid).len(), 1);
+        // Empty names are ignored.
+        app.rename_task(pid, "   ");
+        app.add_task("   ", None);
+        assert_eq!(app.task_name(pid), "Beta");
+        assert_eq!(app.db.tasks.len(), 2);
+        let reloaded = Db::load(&app.data_path);
+        assert_eq!(reloaded.tasks.len(), 2);
+        assert_eq!(reloaded.tasks[0].name, "Beta");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_timer_at_a_time_and_bar_state() {
+        let (mut app, dir) = test_app("timer");
+        app.add_task("A", None);
+        app.add_task("B", None);
+        let a = app.db.tasks[0].id;
+        let b = app.db.tasks[1].id;
+
+        app.start(a);
+        assert_eq!(app.running_task_id(), Some(a));
+        let st = bar_state(&app);
+        assert!(st.running);
+        assert_eq!(st.task.as_deref(), Some("A"));
+        assert!(st.started_at.is_some());
+
+        // Starting another project stops the first one.
+        app.start(b);
+        assert_eq!(app.running_task_id(), Some(b));
+        assert_eq!(app.db.entries.iter().filter(|e| e.is_running()).count(), 1);
+        assert_eq!(bar_state(&app).task.as_deref(), Some("B"));
+
+        app.stop_running();
+        assert_eq!(app.running_task_id(), None);
+        let st = bar_state(&app);
+        assert!(!st.running);
+        assert!(st.task.is_none());
+
+        // Renaming the running task updates the bar label.
+        app.start(a);
+        app.rename_task(a, "Alpha renamed");
+        assert_eq!(bar_state(&app).task.as_deref(), Some("Alpha renamed"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn archive_stops_timer_and_hides_from_track() {
+        let (mut app, dir) = test_app("archive");
+        app.add_task("P", None);
+        let pid = app.db.tasks[0].id;
+        app.add_task("S", Some(pid));
+        let sid = app.db.tasks[1].id;
+        app.start(sid);
+        app.set_archived(pid, true);
+        assert_eq!(app.running_task_id(), None);
+        assert!(app.active_projects().is_empty());
+        assert_eq!(app.archived_projects().len(), 1);
+        assert_eq!(app.all_subtasks(pid).len(), 1);
+        app.set_archived(pid, false);
+        assert_eq!(app.active_projects().len(), 1);
+        assert_eq!(app.subtasks(pid).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn delete_removes_subtasks_entries_and_bar_state() {
+        let (mut app, dir) = test_app("delete");
+        app.add_task("P", None);
+        let pid = app.db.tasks[0].id;
+        app.add_task("S", Some(pid));
+        let sid = app.db.tasks[1].id;
+        app.start(sid);
+        app.start(pid);
+        app.delete_task(pid);
+        assert!(app.db.tasks.is_empty());
+        assert!(app.db.entries.is_empty());
+        assert!(!bar_state(&app).running);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn totals_averages_streak_and_week() {
+        let (mut app, dir) = test_app("totals");
+        let day = today();
+        let day1 = day.pred_opt().unwrap();
+        let noon = |d: NaiveDate| {
+            Local
+                .from_local_datetime(&d.and_hms_opt(12, 0, 0).unwrap())
+                .earliest()
+                .unwrap()
+                .timestamp()
+        };
+        let (t0, y0) = (noon(day), noon(day1));
+
+        app.add_task("P", None);
+        let pid = app.db.tasks[0].id;
+        app.add_task("S", Some(pid));
+        let sid = app.db.tasks[1].id;
+        app.add_task("Q", None);
+        let qid = app.db.tasks[2].id;
+
+        let mut id = 0;
+        let mut entry = |task_id: u64, start: i64, secs: i64| {
+            id += 1;
+            app.db.entries.push(TimeEntry {
+                id,
+                task_id,
+                start,
+                end: Some(start + secs),
+            });
+        };
+        entry(pid, t0, 3600);
+        entry(sid, t0 + 10, 1800);
+        entry(qid, t0 + 20, 7200);
+        entry(pid, y0, 7200);
+
+        let now = t0 + 90_000;
+        assert_eq!(app.task_secs_on_day(pid, day, now), 3600);
+        assert_eq!(app.combined_secs_on_day(pid, day, now), 5400);
+        assert_eq!(app.day_total(day, now), 12_600);
+        assert_eq!(app.day_total(day1, now), 7200);
+        assert_eq!(app.sessions_on_day(pid, day), 1);
+        assert_eq!(app.combined_avg_per_day(pid, now), 6300);
+        assert_eq!(app.streak(now), 2);
+
+        let yesterday_in_week = day.weekday().num_days_from_monday() > 0;
+        let expected_week = 12_600 + if yesterday_in_week { 7200 } else { 0 };
+        assert_eq!(app.week_total(now), expected_week);
+
+        // Running entries count live time.
+        let start = t0 + 100;
+        app.db.entries.push(TimeEntry {
+            id: 99,
+            task_id: qid,
+            start,
+            end: None,
+        });
+        assert_eq!(app.day_total(day, start + 30), 12_600 + 30);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

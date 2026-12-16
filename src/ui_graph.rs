@@ -1,12 +1,17 @@
 use chrono::{Days, NaiveDate};
 use eframe::egui;
 
-use crate::app::{BEIGE, DIM, FAINT, GOLD, TrackerApp, color_bar, color_for_task};
+use crate::app::{TrackerApp, color_bar};
 use crate::model::{format_hm, now_ts, today};
 
 /// Stats tab: bar chart + per-project averages.
 pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
     let now = now_ts();
+    let text = app.palette.text;
+    let dim = app.palette.dim;
+    let faint = app.palette.faint;
+    let accent = app.palette.accent;
+    let small = app.palette.small();
 
     ui.horizontal(|ui| {
         ui.heading("Stats");
@@ -19,8 +24,8 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
             format_hm(app.week_total(now)),
             app.streak(now)
         ))
-        .size(13.0)
-        .color(DIM),
+        .size(small)
+        .color(dim),
     );
     ui.separator();
 
@@ -37,8 +42,10 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
 
     // Bar chart area.
     let height = 200.0;
-    let (resp, painter) =
-        ui.allocate_painter(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+    let (resp, painter) = ui.allocate_painter(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::hover(),
+    );
     let rect = resp.rect;
     let label_space = 26.0; // room for date labels at the bottom
     let plot_h = rect.height() - label_space;
@@ -48,14 +55,14 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
         let y = rect.top() + plot_h * (1.0 - frac);
         painter.line_segment(
             [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-            egui::Stroke::new(1.0, FAINT),
+            egui::Stroke::new(1.0, faint),
         );
         painter.text(
             egui::pos2(rect.left() + 2.0, y - 2.0),
             egui::Align2::LEFT_BOTTOM,
             format_hm((max_secs as f32 * frac) as i64),
-            egui::FontId::new(10.0, egui::FontFamily::Monospace),
-            DIM,
+            egui::FontId::new(small * 0.85, egui::FontFamily::Monospace),
+            dim,
         );
     }
 
@@ -68,15 +75,15 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
             egui::pos2(x0, rect.top() + plot_h - h),
             egui::pos2(x0 + bar_w, rect.top() + plot_h),
         );
-        painter.rect_filled(bar, egui::CornerRadius::same(3), GOLD);
+        painter.rect_filled(bar, egui::CornerRadius::same(3), accent);
         // Value label on top of each non-empty bar.
         if *secs > 0 {
             painter.text(
                 egui::pos2(x0 + bar_w / 2.0, bar.top() - 2.0),
                 egui::Align2::CENTER_BOTTOM,
                 format_hm(*secs),
-                egui::FontId::new(10.0, egui::FontFamily::Monospace),
-                BEIGE,
+                egui::FontId::new(small * 0.85, egui::FontFamily::Monospace),
+                text,
             );
         }
         // Date label (sparse for 30 days).
@@ -85,8 +92,8 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
                 egui::pos2(x0 + bar_w / 2.0, rect.bottom() - 2.0),
                 egui::Align2::CENTER_BOTTOM,
                 d.format("%m/%d").to_string(),
-                egui::FontId::new(10.0, egui::FontFamily::Monospace),
-                DIM,
+                egui::FontId::new(small * 0.85, egui::FontFamily::Monospace),
+                dim,
             );
         }
     }
@@ -101,8 +108,9 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
             if avg == 0 {
                 continue;
             }
+            let color = app.palette.task_color(task.id);
             ui.horizontal(|ui| {
-                color_bar(ui, color_for_task(task.id), 20.0);
+                color_bar(ui, color, 20.0);
                 ui.label(format!(
                     "{}{}  —  avg {}",
                     task.name,

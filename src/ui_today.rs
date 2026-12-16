@@ -1,6 +1,6 @@
 use eframe::egui;
 
-use crate::app::{DIM, TrackerApp, color_bar, color_for_task, progress_bar};
+use crate::app::{TrackerApp, color_bar, progress_bar};
 use crate::model::{format_hm, format_hms, now_ts, today};
 
 /// Track tab: project rows with accent bar, progress, play buttons.
@@ -11,10 +11,21 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
 
     ui.horizontal(|ui| {
         ui.heading("Track");
+        #[cfg(windows)]
         if ui.small_button("Mini timer").clicked() {
             app.mini_visible = !app.mini_visible;
         }
     });
+    #[cfg(target_os = "linux")]
+    {
+        let dim = app.palette.dim;
+        let small = app.palette.small();
+        ui.label(
+            egui::RichText::new("A running timer appears in the top bar.")
+                .size(small)
+                .color(dim),
+        );
+    }
     ui.separator();
 
     let tops = app.active_projects();
@@ -80,25 +91,29 @@ fn project_row(
 ) {
     let secs = app.combined_secs_on_day(id, day, now);
     let avg = app.combined_avg_per_day(id, now);
-    let color = color_for_task(id);
+    let color = app.palette.task_color(id);
+    let track = app.palette.track;
+    let dim = app.palette.dim;
+    let small = app.palette.small();
 
     ui.horizontal(|ui| {
         color_bar(ui, color, 34.0);
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(name).strong());
-                ui.with_layout(
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        if ui.small_button("✓").on_hover_text("Complete (moves to archive)").clicked() {
-                            app.complete_task(id);
-                        }
-                        play_button(app, ui, id, running, now);
-                    },
-                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("✓")
+                        .on_hover_text("Complete (moves to archive)")
+                        .clicked()
+                    {
+                        app.complete_task(id);
+                    }
+                    play_button(app, ui, id, running, now);
+                });
             });
             ui.horizontal(|ui| {
-                progress_bar(ui, secs as f32 / max_today as f32, color, 140.0);
+                progress_bar(ui, secs as f32 / max_today as f32, color, track, 140.0);
                 let sub = if running == Some(id) {
                     format!(
                         "{} today · avg {}",
@@ -108,7 +123,7 @@ fn project_row(
                 } else {
                     format!("{} today · avg {}", format_hm(secs), format_hm(avg))
                 };
-                ui.label(egui::RichText::new(sub).size(13.0).color(DIM));
+                ui.label(egui::RichText::new(sub).size(small).color(dim));
             });
         });
     });
@@ -125,36 +140,34 @@ fn subtask_row(
     max_today: i64,
 ) {
     let secs = app.task_secs_on_day(id, day, now);
-    let color = color_for_task(id);
+    let color = app.palette.task_color(id);
+    let track = app.palette.track;
+    let dim = app.palette.dim;
+    let small = app.palette.small();
 
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("      └").size(13.0).color(DIM));
+        ui.label(egui::RichText::new("      └").size(small).color(dim));
         color_bar(ui, color, 24.0);
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.label(format!("{}  {}", name, format_hm(secs)));
-                ui.with_layout(
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        if ui.small_button("✓").on_hover_text("Complete (moves to archive)").clicked() {
-                            app.complete_task(id);
-                        }
-                        play_button(app, ui, id, running, now);
-                    },
-                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("✓")
+                        .on_hover_text("Complete (moves to archive)")
+                        .clicked()
+                    {
+                        app.complete_task(id);
+                    }
+                    play_button(app, ui, id, running, now);
+                });
             });
-            progress_bar(ui, secs as f32 / max_today as f32, color, 100.0);
+            progress_bar(ui, secs as f32 / max_today as f32, color, track, 100.0);
         });
     });
 }
 
-fn play_button(
-    app: &mut TrackerApp,
-    ui: &mut egui::Ui,
-    id: u64,
-    running: Option<u64>,
-    _now: i64,
-) {
+fn play_button(app: &mut TrackerApp, ui: &mut egui::Ui, id: u64, running: Option<u64>, _now: i64) {
     if running == Some(id) {
         if ui.button("■").on_hover_text("Stop").clicked() {
             app.stop_running();

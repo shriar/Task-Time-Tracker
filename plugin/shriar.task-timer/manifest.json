@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "shriar.task-timer",
+  "name": "Task Timer",
+  "version": "1.0.0",
+  "author": "shriar",
+  "description": "Shows the running Task Time Tracker timer in the bar",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Task Timer",
+    "description": "Shows the running Task Time Tracker timer in the bar",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

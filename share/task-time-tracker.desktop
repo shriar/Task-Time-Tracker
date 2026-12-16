@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Task Time Tracker
+Comment=Track time spent on projects and subtasks
+Exec=task-time-tracker open
+Icon=task-time-tracker
+Terminal=false
+Categories=Utility;Office;
+Keywords=time;tracker;timer;tasks;
+StartupNotify=true
+StartupWMClass=task-time-tracker

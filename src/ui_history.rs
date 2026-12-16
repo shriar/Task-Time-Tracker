@@ -1,11 +1,14 @@
 use eframe::egui;
 
-use crate::app::{BEIGE, DIM, TrackerApp, color_bar, color_for_task};
+use crate::app::{TrackerApp, color_bar};
 use crate::model::{format_hm, now_ts, today};
 
 /// Log tab: per-day breakdown (history).
 pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
     let now = now_ts();
+    let text = app.palette.text;
+    let dim = app.palette.dim;
+    let small = app.palette.small();
 
     // Date navigation.
     ui.horizontal(|ui| {
@@ -31,7 +34,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
     ui.label(
         egui::RichText::new(format!("Total: {}", format_hm(app.day_total(day, now))))
             .strong()
-            .color(BEIGE),
+            .color(text),
     );
     ui.separator();
 
@@ -44,7 +47,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
                 continue;
             }
             any = true;
-            let color = color_for_task(task.id);
+            let color = app.palette.task_color(task.id);
             let sessions: usize = app.sessions_on_day(task.id, day)
                 + app
                     .all_subtasks(task.id)
@@ -78,8 +81,8 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
                                 format_hm(s),
                                 n
                             ))
-                            .size(13.0)
-                            .color(DIM),
+                            .size(small)
+                            .color(dim),
                         );
                     }
                 });
@@ -90,8 +93,8 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
     if !any {
         ui.label(
             egui::RichText::new("No time recorded on this day.")
-                .size(13.0)
-                .color(DIM),
+                .size(small)
+                .color(dim),
         );
     }
 }

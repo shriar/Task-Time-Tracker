@@ -1,7 +1,20 @@
 use eframe::egui;
 
-use crate::app::{TrackerApp, color_bar, progress_bar};
+use crate::app::{CONTROL_HEIGHT, TrackerApp, button, icon_button, progress_bar};
 use crate::model::{format_hm, format_hms, now_ts, today};
+
+// Track rows share one column grid: a fixed accent gutter, content column,
+// progress bar, stats, and right-aligned action buttons. Subtasks are
+// indented by a fixed tree gutter while keeping their own accent and content
+// columns aligned with each other.
+const ACCENT_W: f32 = 4.0;
+const ACCENT_GAP: f32 = 12.0;
+const INDENT: f32 = 20.0;
+const TREE_W: f32 = 16.0;
+const SUB_BAR_W: f32 = 3.0;
+const SUB_GAP: f32 = 10.0;
+const BAR_WIDTH: f32 = 140.0;
+const ACTION_GAP: f32 = 6.0;
 
 /// Track tab: project rows with accent bar, progress, play buttons.
 pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
@@ -12,7 +25,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.heading("Track");
         #[cfg(windows)]
-        if ui.small_button("Mini timer").clicked() {
+        if button(ui, "Mini timer", 0.0).clicked() {
             app.mini_visible = !app.mini_visible;
         }
     });
@@ -41,6 +54,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
         .max(1);
 
     egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
         for task in tops {
             project_row(app, ui, task.id, &task.name, day, now, running, max_today);
 
@@ -52,31 +66,51 @@ pub fn show(app: &mut TrackerApp, ui: &mut egui::Ui) {
             // Subtask creation row.
             if app.sub_for == Some(task.id) {
                 ui.horizontal(|ui| {
-                    ui.label("      └");
-                    ui.text_edit_singleline(&mut app.sub_name);
-                    if ui.button("Add").clicked() {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(ACCENT_W + ACCENT_GAP);
+                    let add_w = 60.0;
+                    let cancel_w = 72.0;
+                    let field_w = (ui.available_width() - add_w - cancel_w - 12.0).max(120.0);
+                    ui.add_sized(
+                        [field_w, CONTROL_HEIGHT],
+                        egui::TextEdit::singleline(&mut app.sub_name).hint_text("Subtask name"),
+                    );
+                    ui.add_space(6.0);
+                    if button(ui, "Add", add_w).clicked() {
                         let name = app.sub_name.clone();
                         app.add_task(&name, Some(task.id));
                         app.sub_name.clear();
                         app.sub_for = None;
                     }
-                    if ui.button("Cancel").clicked() {
+                    ui.add_space(6.0);
+                    if button(ui, "Cancel", cancel_w).clicked() {
                         app.sub_for = None;
                         app.sub_name.clear();
                     }
                 });
-            } else if ui
-                .small_button("+ subtask")
-                .on_hover_text("Add a subtask")
-                .clicked()
-            {
-                app.sub_for = Some(task.id);
-                app.sub_name.clear();
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(ACCENT_W + ACCENT_GAP);
+                    if button(ui, "+ subtask", 0.0)
+                        .on_hover_text("Add a subtask")
+                        .clicked()
+                    {
+                        app.sub_for = Some(task.id);
+                        app.sub_name.clear();
+                    }
+                });
             }
 
+            ui.add_space(2.0);
             ui.separator();
+            ui.add_space(4.0);
         }
     });
+}
+
+fn action_width(app: &TrackerApp) -> f32 {
+    (32.0 * app.palette.text_scale).max(28.0)
 }
 
 fn project_row(
@@ -95,25 +129,27 @@ fn project_row(
     let track = app.palette.track;
     let dim = app.palette.dim;
     let small = app.palette.small();
+    let action_w = action_width(app);
 
-    ui.horizontal(|ui| {
-        color_bar(ui, color, 34.0);
+    let resp = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(ACCENT_W + ACCENT_GAP);
         ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
+                ui.set_min_width(ui.available_width());
                 ui.label(egui::RichText::new(name).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("✓")
-                        .on_hover_text("Complete (moves to archive)")
-                        .clicked()
-                    {
+                    ui.spacing_mut().item_spacing.x = ACTION_GAP;
+                    if icon_button(ui, "✓", "Complete (moves to archive)", action_w) {
                         app.complete_task(id);
                     }
-                    play_button(app, ui, id, running, now);
+                    play_button(app, ui, id, running, action_w);
                 });
             });
             ui.horizontal(|ui| {
-                progress_bar(ui, secs as f32 / max_today as f32, color, track, 140.0);
+                progress_bar(ui, secs as f32 / max_today as f32, color, track, BAR_WIDTH);
                 let sub = if running == Some(id) {
                     format!(
                         "{} today · avg {}",
@@ -127,6 +163,16 @@ fn project_row(
             });
         });
     });
+
+    let rect = resp.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.top()),
+            egui::vec2(ACCENT_W, rect.height()),
+        ),
+        egui::CornerRadius::same(2),
+        color,
+    );
 }
 
 fn subtask_row(
@@ -144,35 +190,67 @@ fn subtask_row(
     let track = app.palette.track;
     let dim = app.palette.dim;
     let small = app.palette.small();
+    let action_w = action_width(app);
+    let body_h = ui.text_style_height(&egui::TextStyle::Body);
 
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("      └").size(small).color(dim));
-        color_bar(ui, color, 24.0);
+    let resp = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(INDENT);
+        ui.add_sized(
+            [TREE_W, body_h],
+            egui::Label::new(egui::RichText::new("└").size(small).color(dim)),
+        );
+        ui.add_space(SUB_BAR_W + SUB_GAP);
         ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
-                ui.label(format!("{}  {}", name, format_hm(secs)));
+                ui.set_min_width(ui.available_width());
+                ui.label(name);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("✓")
-                        .on_hover_text("Complete (moves to archive)")
-                        .clicked()
-                    {
+                    ui.spacing_mut().item_spacing.x = ACTION_GAP;
+                    if icon_button(ui, "✓", "Complete (moves to archive)", action_w) {
                         app.complete_task(id);
                     }
-                    play_button(app, ui, id, running, now);
+                    play_button(app, ui, id, running, action_w);
                 });
             });
-            progress_bar(ui, secs as f32 / max_today as f32, color, track, 100.0);
+            ui.horizontal(|ui| {
+                progress_bar(ui, secs as f32 / max_today as f32, color, track, BAR_WIDTH);
+                let stat = if running == Some(id) {
+                    format!("{} today", format_hms(app.running_secs(now).unwrap_or(0)))
+                } else {
+                    format!("{} today", format_hm(secs))
+                };
+                ui.label(egui::RichText::new(stat).size(small).color(dim));
+            });
         });
     });
+
+    let rect = resp.response.rect;
+    let bar_x = rect.left() + INDENT + TREE_W;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(bar_x, rect.top()),
+            egui::vec2(SUB_BAR_W, rect.height()),
+        ),
+        egui::CornerRadius::same(2),
+        color,
+    );
 }
 
-fn play_button(app: &mut TrackerApp, ui: &mut egui::Ui, id: u64, running: Option<u64>, _now: i64) {
+fn play_button(
+    app: &mut TrackerApp,
+    ui: &mut egui::Ui,
+    id: u64,
+    running: Option<u64>,
+    action_w: f32,
+) {
     if running == Some(id) {
-        if ui.button("■").on_hover_text("Stop").clicked() {
+        if icon_button(ui, "■", "Stop", action_w) {
             app.stop_running();
         }
-    } else if ui.button("▶").on_hover_text("Start").clicked() {
+    } else if icon_button(ui, "▶", "Start", action_w) {
         app.start(id);
     }
 }

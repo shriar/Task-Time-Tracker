@@ -23,6 +23,34 @@ pub enum Tab {
     Projects,
 }
 
+/// Shared horizontal inset for the top bar, content and bottom status bar so
+/// every left edge and right edge lines up.
+pub const CONTENT_MARGIN_X: i8 = 16;
+/// Shared height for tabs and action buttons.
+pub const CONTROL_HEIGHT: f32 = 28.0;
+
+/// Standard-height button with an optional minimum width (0 = fit text).
+pub fn button(ui: &mut egui::Ui, text: &str, min_width: f32) -> egui::Response {
+    ui.add(egui::Button::new(text).min_size(egui::vec2(min_width, CONTROL_HEIGHT)))
+}
+
+/// Standard-height selectable button (tabs, range toggles).
+pub fn selectable_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    selected: bool,
+    min_width: f32,
+) -> egui::Response {
+    ui.add(egui::Button::selectable(selected, text).min_size(egui::vec2(min_width, CONTROL_HEIGHT)))
+}
+
+/// Fixed-size icon button with a hover tooltip.
+pub fn icon_button(ui: &mut egui::Ui, icon: &str, tooltip: &str, width: f32) -> bool {
+    ui.add(egui::Button::new(icon).min_size(egui::vec2(width, CONTROL_HEIGHT)))
+        .on_hover_text(tooltip)
+        .clicked()
+}
+
 /// Thin vertical accent bar.
 pub fn color_bar(ui: &mut egui::Ui, color: egui::Color32, height: f32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(4.0, height), egui::Sense::hover());
@@ -684,66 +712,116 @@ impl eframe::App for TrackerApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Top nav: Track | Log | Stats | Projects
+        // One shared inset and control height keep the top nav, each tab's
+        // content and the bottom status bar aligned on the same grid.
         let palette = self.palette.clone();
-        egui::Panel::top("tabs").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Track, "Track");
-                ui.selectable_value(&mut self.tab, Tab::Log, "Log");
-                ui.selectable_value(&mut self.tab, Tab::Stats, "Stats");
-                ui.selectable_value(&mut self.tab, Tab::Projects, "Projects");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("?")
-                        .on_hover_text("Keyboard shortcuts")
-                        .clicked()
-                    {
-                        self.show_help = !self.show_help;
-                    }
-                });
-            });
-        });
+        let panel_fill = palette.panel;
 
-        // Bottom status bar: Today | This week | streak | window actions
-        egui::Panel::bottom("status").show(ui, |ui| {
-            let now = now_ts();
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Today {}",
-                        format_hm(self.day_total(today(), now))
-                    ))
-                    .size(palette.small())
-                    .color(palette.dim),
-                );
-                ui.label(
-                    egui::RichText::new(format!("This week {}", format_hm(self.week_total(now))))
-                        .size(palette.small())
-                        .color(palette.dim),
-                );
-                ui.label(
-                    egui::RichText::new(format!("{} days in a row", self.streak(now)))
-                        .size(palette.small())
-                        .color(palette.dim),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("Quit")
-                        .on_hover_text("Quit (Ctrl+Q)")
-                        .clicked()
-                    {
-                        self.request_quit(ui.ctx());
+        // Top nav: Track | Log | Stats | Projects
+        egui::Panel::top("tabs")
+            .frame(
+                egui::Frame::NONE
+                    .fill(panel_fill)
+                    .inner_margin(egui::Margin {
+                        left: CONTENT_MARGIN_X,
+                        right: CONTENT_MARGIN_X,
+                        top: 8,
+                        bottom: 8,
+                    }),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (tab, label) in [
+                        (Tab::Track, "Track"),
+                        (Tab::Log, "Log"),
+                        (Tab::Stats, "Stats"),
+                        (Tab::Projects, "Projects"),
+                    ] {
+                        if selectable_button(ui, label, self.tab == tab, 0.0).clicked() {
+                            self.tab = tab;
+                        }
                     }
-                    if ui
-                        .small_button("Hide")
-                        .on_hover_text("Hide the window; a running timer keeps counting (Ctrl+H)")
-                        .clicked()
-                    {
-                        self.set_window_visible(ui.ctx(), false);
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(ui, "?", "Keyboard shortcuts", 32.0) {
+                            self.show_help = !self.show_help;
+                        }
+                    });
                 });
             });
-        });
+
+        // Bottom status bar: Today · This week · streak | window actions
+        egui::Panel::bottom("status")
+            .frame(
+                egui::Frame::NONE
+                    .fill(panel_fill)
+                    .inner_margin(egui::Margin {
+                        left: CONTENT_MARGIN_X,
+                        right: CONTENT_MARGIN_X,
+                        top: 6,
+                        bottom: 6,
+                    }),
+            )
+            .show(ui, |ui| {
+                let now = now_ts();
+                let streak = self.streak(now);
+                let streak_text = if streak == 1 {
+                    "1 day in a row".to_owned()
+                } else {
+                    format!("{streak} days in a row")
+                };
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Today {}",
+                            format_hm(self.day_total(today(), now))
+                        ))
+                        .size(palette.small())
+                        .color(palette.dim),
+                    );
+                    ui.label(
+                        egui::RichText::new("·")
+                            .size(palette.small())
+                            .color(palette.faint),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "This week {}",
+                            format_hm(self.week_total(now))
+                        ))
+                        .size(palette.small())
+                        .color(palette.dim),
+                    );
+                    ui.label(
+                        egui::RichText::new("·")
+                            .size(palette.small())
+                            .color(palette.faint),
+                    );
+                    ui.label(
+                        egui::RichText::new(streak_text)
+                            .size(palette.small())
+                            .color(palette.dim),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if button(ui, "Quit", 0.0)
+                            .on_hover_text("Quit (Ctrl+Q)")
+                            .clicked()
+                        {
+                            self.request_quit(ui.ctx());
+                        }
+                        if button(ui, "Hide", 0.0)
+                            .on_hover_text(
+                                "Hide the window; a running timer keeps counting (Ctrl+H)",
+                            )
+                            .clicked()
+                        {
+                            self.set_window_visible(ui.ctx(), false);
+                        }
+                    });
+                });
+            });
 
         // Floating always-on-top mini timer (Windows only).
         #[cfg(windows)]
@@ -753,12 +831,23 @@ impl eframe::App for TrackerApp {
         }
 
         let tab = self.tab;
-        egui::CentralPanel::default().show(ui, |ui| match tab {
-            Tab::Track => ui_today::show(self, ui),
-            Tab::Log => ui_history::show(self, ui),
-            Tab::Stats => ui_graph::show(self, ui),
-            Tab::Projects => ui_projects::show(self, ui),
-        });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(panel_fill)
+                    .inner_margin(egui::Margin {
+                        left: CONTENT_MARGIN_X,
+                        right: CONTENT_MARGIN_X,
+                        top: 12,
+                        bottom: 12,
+                    }),
+            )
+            .show(ui, |ui| match tab {
+                Tab::Track => ui_today::show(self, ui),
+                Tab::Log => ui_history::show(self, ui),
+                Tab::Stats => ui_graph::show(self, ui),
+                Tab::Projects => ui_projects::show(self, ui),
+            });
 
         let ctx = ui.ctx().clone();
         self.overlays(&ctx);

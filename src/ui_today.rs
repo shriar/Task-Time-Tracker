@@ -1,22 +1,28 @@
 use eframe::egui::{self, RichText, Ui};
 
-use crate::app::{Tab, TrackerApp};
+use crate::app::{Tab, TaskSort, TrackerApp};
 use crate::model::{Task, format_hm, format_hms, now_ts, today};
 use crate::theme::Palette;
 use crate::ui_kit::{
-    Kind, button_width, card, divider, fill_width, ghost_button, icon_action, progress_bar,
-    styled_button,
+    ArrangeAction, DragTask, DropBlock, Kind, button_width, card, divider, drag_autoscroll,
+    fill_width, ghost_button, handle_drop_group, icon_action, paint_drag_preview, paint_grip,
+    progress_bar, row_drag_and_arrange, sort_menu_button, styled_button,
 };
 
-// Compact single-line rows: one accent gutter, a shared name column, a
-// progress bar, stats, and small right-aligned action buttons. Subtasks keep
-// their own indent but share the same bar and stats columns.
+// Compact single-line rows: one accent gutter, a subtle drag grip, a shared
+// name column, a progress bar, stats, and small right-aligned action buttons.
+// Subtasks keep their own indent but share the same bar and stats columns.
 const ACCENT_W: f32 = 4.0;
-const ACCENT_GAP: f32 = 12.0;
+const GRIP_LEFT: f32 = 6.0;
+const GRIP_W: f32 = 10.0;
+const GRIP_RIGHT: f32 = 8.0;
+const ACCENT_GAP: f32 = GRIP_LEFT + GRIP_W + GRIP_RIGHT;
 const INDENT: f32 = 18.0;
 const TREE_W: f32 = 14.0;
 const SUB_BAR_W: f32 = 3.0;
-const SUB_GAP: f32 = 8.0;
+const SUB_GRIP_LEFT: f32 = 5.0;
+const SUB_GRIP_RIGHT: f32 = 6.0;
+const SUB_GAP: f32 = SUB_GRIP_LEFT + GRIP_W + SUB_GRIP_RIGHT;
 const PARENT_PREFIX: f32 = ACCENT_W + ACCENT_GAP;
 const SUB_PREFIX: f32 = INDENT + TREE_W + SUB_BAR_W + SUB_GAP;
 const STAT_GAP: f32 = 10.0;
@@ -54,17 +60,26 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
     let active_id = app.active_task_id();
     let paused = active_id.is_some() && app.paused_task_id() == active_id;
 
+    let tops = app.active_projects();
+    let top_ids: Vec<u64> = tops.iter().map(|t| t.id).collect();
+    let modal_open = app.has_modal();
+
     ui.horizontal(|ui| {
         ui.heading("Track");
-        #[cfg(windows)]
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            #[cfg(windows)]
             if crate::ui_kit::button(ui, &p, "Mini timer", 0.0).clicked() {
                 app.mini_visible = !app.mini_visible;
+            }
+            if tops.len() >= 2
+                && let Some(sort) = sort_menu_button(ui, &p, modal_open)
+            {
+                app.sort_projects(false, sort);
             }
         });
     });
 
-    let tops = app.active_projects();
     if !tops.is_empty() {
         let subs: usize = tops.iter().map(|t| app.subtasks(t.id).len()).sum();
         let mut bits = vec![format!(
@@ -108,9 +123,29 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
         .unwrap_or(0)
         .max(1);
 
+    let dragged = if modal_open {
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        None
+    } else {
+        egui::DragAndDrop::payload::<DragTask>(ui.ctx()).map(|d| *d)
+    };
+    if let Some(d) = dragged {
+        paint_drag_preview(
+            ui.ctx(),
+            &p,
+            &app.task_name(d.id),
+            p.task_color(d.id),
+            d.sub_count,
+        );
+    }
+
+    let mut pending_arrange: Option<(u64, Vec<u64>, ArrangeAction)> = None;
+    let mut pending_drop: Option<(u64, u64, bool)> = None;
+
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            drag_autoscroll(ui);
             card(&p)
                 .inner_margin(egui::Margin {
                     left: 14,
@@ -122,7 +157,12 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                     fill_width(ui);
                     let cols = columns(app, ui, &tops);
                     let n = tops.len();
+                    let mut project_blocks = Vec::with_capacity(n);
+                    let mut sub_groups: Vec<(u64, Vec<DropBlock>)> = Vec::new();
+
                     for (idx, task) in tops.iter().enumerate() {
+                        let subs = app.subtasks(task.id);
+                        let sub_ids: Vec<u64> = subs.iter().map(|s| s.id).collect();
                         let secs = app.combined_secs_on_day(task.id, day, now);
                         let avg = app.combined_avg_per_day(task.id, now);
                         let live = active_id.filter(|id| *id == task.id).map(|_| {
@@ -141,21 +181,33 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                         } else {
                             format!("{} today · avg {}", format_hm(secs), format_hm(avg))
                         };
-                        row(
+                        let (parent_rect, arrange) = row(
                             app,
                             ui,
                             &p,
                             &cols,
-                            task.id,
-                            &task.name,
-                            false,
-                            secs as f32 / max_today as f32,
-                            p.task_color(task.id),
-                            &stat,
-                            live,
+                            RowInfo {
+                                id: task.id,
+                                parent_id: None,
+                                name: &task.name,
+                                is_sub: false,
+                                frac: secs as f32 / max_today as f32,
+                                color: p.task_color(task.id),
+                                stat: &stat,
+                                live,
+                                siblings_pos: idx,
+                                siblings_len: n,
+                                sub_count: subs.len(),
+                                is_dragged: dragged.is_some_and(|d| d.id == task.id),
+                                modal_open,
+                            },
                         );
+                        if let Some(a) = arrange {
+                            pending_arrange = Some((task.id, top_ids.clone(), a));
+                        }
 
-                        for sub in app.subtasks(task.id) {
+                        let mut sub_blocks = Vec::with_capacity(subs.len());
+                        for (s_idx, sub) in subs.iter().enumerate() {
                             let secs = app.task_secs_on_day(sub.id, day, now);
                             let live = active_id.filter(|id| *id == sub.id).map(|_| {
                                 if paused {
@@ -169,23 +221,39 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                             } else {
                                 format!("{} today", format_hm(secs))
                             };
-                            row(
+                            let (sub_rect, sub_arrange) = row(
                                 app,
                                 ui,
                                 &p,
                                 &cols,
-                                sub.id,
-                                &sub.name,
-                                true,
-                                secs as f32 / max_today as f32,
-                                p.task_color(sub.id),
-                                &stat,
-                                live,
+                                RowInfo {
+                                    id: sub.id,
+                                    parent_id: Some(task.id),
+                                    name: &sub.name,
+                                    is_sub: true,
+                                    frac: secs as f32 / max_today as f32,
+                                    color: p.task_color(sub.id),
+                                    stat: &stat,
+                                    live,
+                                    siblings_pos: s_idx,
+                                    siblings_len: subs.len(),
+                                    sub_count: 0,
+                                    is_dragged: dragged.is_some_and(|d| d.id == sub.id),
+                                    modal_open,
+                                },
                             );
+                            if let Some(a) = sub_arrange {
+                                pending_arrange = Some((sub.id, sub_ids.clone(), a));
+                            }
+                            sub_blocks.push(DropBlock {
+                                id: sub.id,
+                                top: sub_rect.top(),
+                                bottom: sub_rect.bottom(),
+                            });
                         }
 
-                        if app.sub_for == Some(task.id) {
-                            add_subtask_row(app, ui, &p, &cols, task.id);
+                        let tail_rect = if app.sub_for == Some(task.id) {
+                            add_subtask_row(app, ui, &p, &cols, task.id)
                         } else {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -197,7 +265,18 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                                     app.sub_for = Some(task.id);
                                     app.sub_name.clear();
                                 }
-                            });
+                            })
+                            .response
+                            .rect
+                        };
+
+                        project_blocks.push(DropBlock {
+                            id: task.id,
+                            top: parent_rect.top(),
+                            bottom: tail_rect.bottom(),
+                        });
+                        if sub_blocks.len() >= 2 {
+                            sub_groups.push((task.id, sub_blocks));
                         }
 
                         if idx + 1 < n {
@@ -206,8 +285,42 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                             ui.add_space(6.0);
                         }
                     }
+
+                    let bounds_x = ui.min_rect().x_range();
+                    if let Some(drop) =
+                        handle_drop_group(ui, &p, &project_blocks, bounds_x, None, false, 24.0)
+                    {
+                        pending_drop = Some(drop);
+                    }
+                    for (parent_id, sub_blocks) in &sub_groups {
+                        if let Some(drop) = handle_drop_group(
+                            ui,
+                            &p,
+                            sub_blocks,
+                            bounds_x,
+                            Some(*parent_id),
+                            false,
+                            12.0,
+                        ) {
+                            pending_drop = Some(drop);
+                        }
+                    }
                 });
         });
+
+    if let Some((drag_id, target_id, after)) = pending_drop {
+        app.reorder_task(drag_id, target_id, after);
+    }
+    if let Some((id, siblings, action)) = pending_arrange {
+        match action {
+            ArrangeAction::Move(pos) => {
+                app.move_task_in_list(id, &siblings, pos);
+            }
+            ArrangeAction::SortSubtasksAsc => {
+                app.sort_subtasks(id, TaskSort::NameAsc);
+            }
+        }
+    }
 }
 
 fn running_banner(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, id: u64, now: i64, paused: bool) {
@@ -295,7 +408,13 @@ fn running_banner(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, id: u64, now: 
         });
 }
 
-fn add_subtask_row(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, cols: &Columns, parent_id: u64) {
+fn add_subtask_row(
+    app: &mut TrackerApp,
+    ui: &mut Ui,
+    p: &Palette,
+    cols: &Columns,
+    parent_id: u64,
+) -> egui::Rect {
     let scale = p.text_scale;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -331,7 +450,9 @@ fn add_subtask_row(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, cols: &Column
             app.sub_for = None;
             app.sub_name.clear();
         }
-    });
+    })
+    .response
+    .rect
 }
 
 fn columns(app: &TrackerApp, ui: &Ui, tops: &[Task]) -> Columns {
@@ -371,21 +492,32 @@ fn columns(app: &TrackerApp, ui: &Ui, tops: &[Task]) -> Columns {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct RowInfo<'a> {
+    id: u64,
+    parent_id: Option<u64>,
+    name: &'a str,
+    is_sub: bool,
+    frac: f32,
+    color: egui::Color32,
+    stat: &'a str,
+    live: Option<LiveState>,
+    siblings_pos: usize,
+    siblings_len: usize,
+    sub_count: usize,
+    is_dragged: bool,
+    modal_open: bool,
+}
+
 fn row(
     app: &mut TrackerApp,
     ui: &mut Ui,
     p: &Palette,
     cols: &Columns,
-    id: u64,
-    name: &str,
-    is_sub: bool,
-    frac: f32,
-    color: egui::Color32,
-    stat: &str,
-    live: Option<LiveState>,
-) {
+    info: RowInfo<'_>,
+) -> (egui::Rect, Option<ArrangeAction>) {
     let mut clicked: Option<RowAction> = None;
+    let mut grip_rect = egui::Rect::NOTHING;
+    let mut buttons_left = f32::INFINITY;
     let resp = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.set_min_width(ui.available_width());
@@ -394,34 +526,43 @@ fn row(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_min_size(egui::vec2(cols.name_w, cols.row_h));
-                if is_sub {
+                if info.is_sub {
                     ui.add_space(INDENT);
                     ui.add_sized(
                         [TREE_W, cols.row_h],
-                        egui::Label::new(RichText::new("└").size(p.small()).color(p.faint)),
+                        egui::Label::new(RichText::new("└").size(p.small()).color(p.faint))
+                            .selectable(false),
                     );
-                    ui.add_space(SUB_BAR_W + SUB_GAP);
+                    ui.add_space(SUB_BAR_W + SUB_GRIP_LEFT);
                 } else {
-                    ui.add_space(PARENT_PREFIX);
+                    ui.add_space(ACCENT_W + GRIP_LEFT);
                 }
-                let text = if is_sub {
-                    RichText::new(name)
+                let (g_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(GRIP_W, cols.row_h), egui::Sense::hover());
+                grip_rect = g_rect;
+                ui.add_space(if info.is_sub {
+                    SUB_GRIP_RIGHT
                 } else {
-                    RichText::new(name).strong()
+                    GRIP_RIGHT
+                });
+                let text = if info.is_sub {
+                    RichText::new(info.name)
+                } else {
+                    RichText::new(info.name).strong()
                 };
-                ui.add(egui::Label::new(text).truncate());
+                ui.add(egui::Label::new(text).truncate().selectable(false));
             },
         );
-        progress_bar(ui, frac, color, p.soft_track(), cols.bar_w);
+        progress_bar(ui, info.frac, info.color, p.soft_track(), cols.bar_w);
         ui.add_space(STAT_GAP);
-        let mut stat_text = RichText::new(stat).size(p.small());
-        match live {
+        let mut stat_text = RichText::new(info.stat).size(p.small());
+        match info.live {
             Some(LiveState::Running) => stat_text = stat_text.strong().color(p.accent),
             Some(LiveState::Paused) => stat_text = stat_text.strong().color(p.dim),
             None => stat_text = stat_text.color(p.dim),
         }
-        ui.label(stat_text);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add(egui::Label::new(stat_text).selectable(false));
+        let buttons_resp = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = ACTION_GAP;
             if icon_action(
                 ui,
@@ -434,7 +575,7 @@ fn row(
             ) {
                 clicked = Some(RowAction::Complete);
             }
-            match live {
+            match info.live {
                 Some(LiveState::Running) => {
                     if icon_action(
                         ui,
@@ -498,11 +639,12 @@ fn row(
                 }
             }
         });
+        buttons_left = buttons_resp.response.rect.left();
     });
 
     match clicked {
-        Some(RowAction::Complete) => app.complete_task(id),
-        Some(RowAction::Start) => app.start(id),
+        Some(RowAction::Complete) => app.complete_task(info.id),
+        Some(RowAction::Start) => app.start(info.id),
         Some(RowAction::Pause) => {
             app.pause_running();
         }
@@ -514,14 +656,51 @@ fn row(
     }
 
     let rect = resp.response.rect;
-    let bar_x = rect.left() + if is_sub { INDENT + TREE_W } else { 0.0 };
-    let bar_w = if is_sub { SUB_BAR_W } else { ACCENT_W };
+    let drag_right = (buttons_left - 4.0)
+        .min(rect.right())
+        .max(rect.left() + 10.0);
+    let drag_rect = egui::Rect::from_min_max(rect.min, egui::pos2(drag_right, rect.max.y));
+    let (grip_hot, arrange) = row_drag_and_arrange(
+        ui,
+        p,
+        drag_rect,
+        grip_rect,
+        DragTask {
+            id: info.id,
+            parent_id: info.parent_id,
+            archived: false,
+            sub_count: info.sub_count,
+        },
+        info.siblings_pos,
+        info.siblings_len,
+        !info.is_sub && info.sub_count >= 2,
+        info.modal_open,
+    );
+
+    if info.is_dragged {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(6), p.soft_accent());
+    }
+    if info.siblings_len > 1 {
+        let grip_color = if info.is_dragged {
+            p.accent
+        } else if grip_hot {
+            p.dim
+        } else {
+            p.faint
+        };
+        paint_grip(ui, grip_rect, grip_color);
+    }
+
+    let bar_x = rect.left() + if info.is_sub { INDENT + TREE_W } else { 0.0 };
+    let bar_w = if info.is_sub { SUB_BAR_W } else { ACCENT_W };
     ui.painter().rect_filled(
         egui::Rect::from_min_size(
             egui::pos2(bar_x, rect.top()),
             egui::vec2(bar_w, rect.height()),
         ),
         egui::CornerRadius::same(2),
-        color,
+        info.color,
     );
+    (rect, arrange)
 }

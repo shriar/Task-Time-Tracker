@@ -7,8 +7,10 @@ small platform differences.
 ![Track tab on Omarchy](screenshot/track.png)
 
 ## Features
-- Projects + subtasks — add, **rename**, **complete**, **archive**/unarchive, delete
-  (archived projects hide from Track but keep their Log & Stats history)
+- Projects + subtasks — add, **rename**, **drag-and-drop reorder** (move to
+  top, bottom, or anywhere), **sort** (name, tracked time, created order),
+  **complete**, **archive**/unarchive, delete (archived projects hide from
+  Track but keep their Log & Stats history)
 - One active timer at a time (starting another auto-stops the current one),
   with **Pause / Resume** and **Stop** from the Track banner, the live row,
   the top bar, the mini timer, and the Omarchy bar timer popup

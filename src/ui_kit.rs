@@ -1,5 +1,9 @@
-use eframe::egui::{self, Color32, CornerRadius, Margin, Response, RichText, Stroke, Ui};
+use eframe::egui::{
+    self, Color32, CornerRadius, Margin, Order, Popup, PopupKind, Rangef, Rect, Response, RichText,
+    SetOpenCommand, Stroke, Ui,
+};
 
+use crate::app::{MovePos, TaskSort};
 use crate::theme::Palette;
 
 /// Shared horizontal inset for the top bar, page content and footer.
@@ -356,4 +360,360 @@ pub fn empty_state(
             });
         });
     clicked
+}
+
+/// Payload carried by egui's `DragAndDrop` plugin while reordering a project or subtask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DragTask {
+    pub id: u64,
+    pub parent_id: Option<u64>,
+    pub archived: bool,
+    pub sub_count: usize,
+}
+
+/// Vertical span of one reorderable project block or subtask row.
+#[derive(Clone, Copy, Debug)]
+pub struct DropBlock {
+    pub id: u64,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrangeAction {
+    Move(MovePos),
+    SortSubtasksAsc,
+}
+
+/// Draw a subtle 2x3 drag grip centered inside `rect`.
+pub fn paint_grip(ui: &Ui, rect: Rect, color: Color32) {
+    let c = rect.center();
+    let dx = 2.1;
+    let dy = 3.4;
+    let r = 1.25;
+    let p = ui.painter();
+    for ix in [-1.0f32, 1.0] {
+        for iy in [-1.0f32, 0.0, 1.0] {
+            p.circle_filled(egui::pos2(c.x + ix * dx, c.y + iy * dy), r, color);
+        }
+    }
+}
+
+/// Paint a floating drag pill near the pointer while a `DragTask` is in flight.
+pub fn paint_drag_preview(
+    ctx: &egui::Context,
+    p: &Palette,
+    name: &str,
+    color: Color32,
+    sub_count: usize,
+) {
+    let Some(pos) = ctx
+        .pointer_interact_pos()
+        .or_else(|| ctx.pointer_latest_pos())
+    else {
+        return;
+    };
+    egui::Area::new(egui::Id::unique("drag-task-preview"))
+        .order(Order::Tooltip)
+        .interactable(false)
+        .fixed_pos(pos + egui::vec2(14.0, 12.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.card())
+                .stroke(Stroke::new(1.0, p.accent))
+                .corner_radius(CornerRadius::same(10))
+                .shadow(egui::Shadow {
+                    offset: [0, 6],
+                    blur: 16,
+                    spread: 0,
+                    color: Color32::from_black_alpha(95),
+                })
+                .inner_margin(Margin {
+                    left: 10,
+                    right: 12,
+                    top: 6,
+                    bottom: 6,
+                })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        color_bar(ui, color, 16.0);
+                        ui.label(RichText::new(name.trim()).strong().color(p.text));
+                        if sub_count > 0 {
+                            muted_tag(
+                                ui,
+                                p,
+                                &format!(
+                                    "{} subtask{}",
+                                    sub_count,
+                                    if sub_count == 1 { "" } else { "s" }
+                                ),
+                            );
+                        }
+                    });
+                });
+        });
+}
+
+/// Auto-scroll the enclosing `ScrollArea` when dragging near its top or bottom edge.
+pub fn drag_autoscroll(ui: &Ui) {
+    if !egui::DragAndDrop::has_payload_of_type::<DragTask>(ui.ctx()) {
+        return;
+    }
+    let Some(pos) = ui
+        .ctx()
+        .pointer_interact_pos()
+        .or_else(|| ui.ctx().pointer_latest_pos())
+    else {
+        return;
+    };
+    let clip = ui.clip_rect();
+    if pos.x < clip.left() - 40.0 || pos.x > clip.right() + 40.0 {
+        return;
+    }
+    let edge = 36.0;
+    let delta_y = if pos.y >= clip.top() - 20.0 && pos.y < clip.top() + edge {
+        6.0
+    } else if pos.y <= clip.bottom() + 20.0 && pos.y > clip.bottom() - edge {
+        -6.0
+    } else {
+        0.0
+    };
+    if delta_y != 0.0 {
+        ui.scroll_with_delta_animation(
+            egui::vec2(0.0, delta_y),
+            egui::style::ScrollAnimation::none(),
+        );
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Evaluate drag-and-drop across a list of sibling `blocks`, paint the target
+/// insertion line, and return `Some((dragged_id, target_id, after))` on release.
+pub fn handle_drop_group(
+    ui: &Ui,
+    p: &Palette,
+    blocks: &[DropBlock],
+    bounds_x: Rangef,
+    parent_id: Option<u64>,
+    archived: bool,
+    expand_y: f32,
+) -> Option<(u64, u64, bool)> {
+    if blocks.len() < 2 {
+        return None;
+    }
+    let payload = egui::DragAndDrop::payload::<DragTask>(ui.ctx())?;
+    if payload.parent_id != parent_id || payload.archived != archived {
+        return None;
+    }
+    let src_idx = blocks.iter().position(|b| b.id == payload.id)?;
+    let pos = ui
+        .ctx()
+        .pointer_interact_pos()
+        .or_else(|| ui.ctx().pointer_latest_pos())?;
+    let min_y = blocks[0].top - expand_y;
+    let max_y = blocks[blocks.len() - 1].bottom + expand_y;
+    if pos.x < bounds_x.min - 40.0 || pos.x > bounds_x.max + 40.0 || pos.y < min_y || pos.y > max_y
+    {
+        return None;
+    }
+
+    let slot = blocks
+        .iter()
+        .position(|b| pos.y < (b.top + b.bottom) * 0.5)
+        .unwrap_or(blocks.len());
+    if slot == src_idx || slot == src_idx + 1 {
+        return None;
+    }
+
+    let line_y = if slot == 0 {
+        blocks[0].top - 3.0
+    } else if slot == blocks.len() {
+        blocks[blocks.len() - 1].bottom + 3.0
+    } else {
+        (blocks[slot - 1].bottom + blocks[slot].top) * 0.5
+    };
+
+    let left = egui::pos2(bounds_x.min + 4.0, line_y);
+    let right = egui::pos2((bounds_x.max - 4.0).max(left.x + 8.0), line_y);
+    let painter = ui.painter();
+    painter.line_segment([left, right], Stroke::new(2.0, p.accent));
+    painter.circle_filled(left, 3.5, p.accent);
+    painter.circle_filled(right, 3.5, p.accent);
+
+    if ui.ctx().input(|i| i.pointer.any_released()) {
+        let _ = egui::DragAndDrop::take_payload::<DragTask>(ui.ctx());
+        return if slot < blocks.len() {
+            Some((payload.id, blocks[slot].id, false))
+        } else {
+            Some((payload.id, blocks[blocks.len() - 1].id, true))
+        };
+    }
+    None
+}
+
+fn menu_frame(p: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.card())
+        .stroke(Stroke::new(1.0, p.border()))
+        .corner_radius(CornerRadius::same(10))
+        .shadow(egui::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(75),
+        })
+        .inner_margin(Margin::same(6))
+}
+
+fn menu_item(ui: &mut Ui, p: &Palette, label: &str, enabled: bool) -> bool {
+    ui.scope(|ui| {
+        let widgets = &mut ui.style_mut().visuals.widgets;
+        for (w, fill, fg) in [
+            (&mut widgets.inactive, Color32::TRANSPARENT, p.text),
+            (&mut widgets.hovered, p.hover, p.text),
+            (&mut widgets.active, p.selected, p.text),
+            (&mut widgets.noninteractive, Color32::TRANSPARENT, p.faint),
+        ] {
+            w.bg_fill = fill;
+            w.weak_bg_fill = fill;
+            w.bg_stroke = Stroke::NONE;
+            w.fg_stroke = Stroke::new(1.0, fg);
+            w.corner_radius = CornerRadius::same(6);
+        }
+        ui.style_mut().spacing.button_padding = egui::vec2(10.0, 4.0);
+        let btn = egui::Button::new(RichText::new(label).size(p.small()).color(if enabled {
+            p.text
+        } else {
+            p.faint
+        }))
+        .min_size(egui::vec2(176.0, 26.0));
+        let mut resp = ui.add_enabled(enabled, btn);
+        if enabled {
+            resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        resp.clicked()
+    })
+    .inner
+}
+
+/// Header `Sort ▾` menu button for Track and Projects tabs.
+pub fn sort_menu_button(ui: &mut Ui, p: &Palette, modal_open: bool) -> Option<TaskSort> {
+    let btn = button(ui, p, "Sort ▾", 0.0).on_hover_text("Sort projects");
+    if modal_open {
+        return None;
+    }
+    let mut picked = None;
+    Popup::menu(&btn).frame(menu_frame(p)).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (label, sort) in [
+            ("Name (A → Z)", TaskSort::NameAsc),
+            ("Name (Z → A)", TaskSort::NameDesc),
+            ("Most tracked today", TaskSort::MostTrackedToday),
+            ("Most tracked total", TaskSort::MostTrackedTotal),
+            ("Oldest first", TaskSort::OldestFirst),
+            ("Newest first", TaskSort::NewestFirst),
+        ] {
+            if menu_item(ui, p, label, true) {
+                picked = Some(sort);
+            }
+        }
+    });
+    picked
+}
+
+/// Wire drag-and-drop, grip cursor/tooltip, and the arrange popup menu onto a row.
+#[allow(clippy::too_many_arguments)]
+pub fn row_drag_and_arrange(
+    ui: &mut Ui,
+    p: &Palette,
+    drag_rect: Rect,
+    grip_rect: Rect,
+    payload: DragTask,
+    siblings_pos: usize,
+    siblings_len: usize,
+    can_sort_subs: bool,
+    modal_open: bool,
+) -> (bool, Option<ArrangeAction>) {
+    let drag_id = ui.make_persistent_id(("drag-task", payload.id));
+    let resp = ui.interact(drag_rect, drag_id, egui::Sense::click_and_drag());
+    let pointer = ui
+        .ctx()
+        .pointer_hover_pos()
+        .or_else(|| ui.ctx().pointer_interact_pos());
+    let over_grip = pointer.is_some_and(|pt| grip_rect.expand(4.0).contains(pt));
+
+    if !modal_open && siblings_len > 1 {
+        if resp.drag_started() {
+            egui::DragAndDrop::set_payload(ui.ctx(), payload);
+        }
+        if over_grip && !egui::DragAndDrop::has_any_payload(ui.ctx()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    }
+
+    let grip_hot = siblings_len > 1 && (resp.hovered() || over_grip);
+    let resp = if siblings_len > 1 && over_grip {
+        resp.on_hover_text("Drag to reorder · Click or right-click to arrange")
+    } else if siblings_len > 1 {
+        resp.on_hover_text("Drag or right-click to reorder")
+    } else if can_sort_subs {
+        resp.on_hover_text("Right-click to sort subtasks")
+    } else {
+        resp
+    };
+
+    let mut action = None;
+    if !modal_open {
+        let clicked_grip = resp.clicked()
+            && resp
+                .interact_pointer_pos()
+                .is_some_and(|pt| grip_rect.expand(4.0).contains(pt));
+        let open_cmd = if resp.secondary_clicked() {
+            Some(SetOpenCommand::Bool(true))
+        } else if clicked_grip {
+            Some(SetOpenCommand::Toggle)
+        } else {
+            None
+        };
+        if siblings_len > 1 || can_sort_subs {
+            Popup::from_response(&resp)
+                .kind(PopupKind::Menu)
+                .layout(egui::Layout::top_down_justified(egui::Align::Min))
+                .open_memory(open_cmd)
+                .at_pointer_fixed()
+                .frame(menu_frame(p))
+                .show(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if siblings_len > 1 {
+                        let can_up = siblings_pos > 0;
+                        let can_down = siblings_pos + 1 < siblings_len;
+                        if menu_item(ui, p, "▲  Move to top", can_up) {
+                            action = Some(ArrangeAction::Move(MovePos::Top));
+                        }
+                        if menu_item(ui, p, "↑  Move up", can_up) {
+                            action = Some(ArrangeAction::Move(MovePos::Up));
+                        }
+                        if menu_item(ui, p, "↓  Move down", can_down) {
+                            action = Some(ArrangeAction::Move(MovePos::Down));
+                        }
+                        if menu_item(ui, p, "▼  Move to bottom", can_down) {
+                            action = Some(ArrangeAction::Move(MovePos::Bottom));
+                        }
+                    }
+                    if can_sort_subs {
+                        if siblings_len > 1 {
+                            ui.add_space(2.0);
+                            divider(ui, p);
+                            ui.add_space(2.0);
+                        }
+                        if menu_item(ui, p, "Sort subtasks (A → Z)", true) {
+                            action = Some(ArrangeAction::SortSubtasksAsc);
+                        }
+                    }
+                });
+        }
+    }
+
+    (grip_hot, action)
 }

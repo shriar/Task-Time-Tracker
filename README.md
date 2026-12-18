@@ -12,8 +12,8 @@ small platform differences.
   **complete**, **archive**/unarchive, delete (archived projects hide from
   Track but keep their Log & Stats history)
 - One active timer at a time (starting another auto-stops the current one),
-  with **Pause / Resume** and **Stop** from the Track banner, the live row,
-  the top bar, the mini timer, and the Omarchy bar timer popup
+  with **Pause / Resume** and **Stop** from the live row, the top bar, the
+  mini timer, and the Omarchy bar timer popup
 - Pausing freezes the elapsed time without ending the session; resuming skips
   the paused interval so totals and charts only count tracked time
 - Live elapsed counter, per-project today + average, progress bars

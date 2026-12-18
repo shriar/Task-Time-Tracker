@@ -113,11 +113,6 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
         return;
     }
 
-    if let Some(id) = active_id {
-        running_banner(app, ui, &p, id, now, paused);
-        ui.add_space(10.0);
-    }
-
     let max_today = tops
         .iter()
         .map(|t| app.combined_secs_on_day(t.id, day, now))
@@ -329,114 +324,6 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
             }
         }
     }
-}
-
-fn running_banner(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, id: u64, now: i64, paused: bool) {
-    let name = app.task_name(id);
-    let secs = app.active_secs(now).unwrap_or(0);
-    let scale = p.text_scale;
-    let fill = if paused {
-        p.mix(p.card(), p.track, 0.32)
-    } else {
-        p.soft_accent()
-    };
-    let stroke = if paused {
-        p.border()
-    } else {
-        p.mix(p.card(), p.accent, 0.32)
-    };
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(egui::Stroke::new(1.0, stroke))
-        .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(egui::Margin {
-            left: 14,
-            right: 10,
-            top: 7,
-            bottom: 7,
-        })
-        .show(ui, |ui| {
-            fill_width(ui);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                ui.painter().circle_filled(
-                    dot.center(),
-                    4.0,
-                    if paused { p.faint } else { p.accent },
-                );
-                if paused {
-                    crate::ui_kit::muted_tag(ui, p, "Paused");
-                } else {
-                    crate::ui_kit::accent_tag(ui, p, "Now tracking");
-                }
-                let time_text = format_hms(secs);
-                let toggle_label = if paused { "Resume" } else { "Pause" };
-                let toggle_w = if paused { 66.0 } else { 62.0 };
-                let stop_w = 58.0;
-                let time_font = egui::FontId::new(19.0 * scale, egui::FontFamily::Monospace);
-                let time_w = ui.ctx().fonts_mut(|f| {
-                    f.layout_no_wrap(time_text.clone(), time_font, egui::Color32::PLACEHOLDER)
-                        .size()
-                        .x
-                });
-                // Stop + gap + toggle + gap + time + gap before the name.
-                let right_w = stop_w + 8.0 + toggle_w + 8.0 + time_w + 8.0;
-                let name_w = (ui.available_width() - right_w).max(48.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(name_w, 24.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_min_size(egui::vec2(name_w, 24.0));
-                        ui.add(
-                            egui::Label::new(RichText::new(&name).strong().color(p.text))
-                                .truncate()
-                                .selectable(false),
-                        )
-                        .on_hover_text(name.clone());
-                    },
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if styled_button(
-                        ui,
-                        p,
-                        "Stop",
-                        stop_w,
-                        26.0,
-                        egui::vec2(12.0, 2.0),
-                        Kind::Secondary,
-                    )
-                    .clicked()
-                    {
-                        app.stop_running();
-                    }
-                    if styled_button(
-                        ui,
-                        p,
-                        toggle_label,
-                        toggle_w,
-                        26.0,
-                        egui::vec2(10.0, 2.0),
-                        Kind::Primary,
-                    )
-                    .clicked()
-                    {
-                        if paused {
-                            app.resume_running();
-                        } else {
-                            app.pause_running();
-                        }
-                    }
-                    ui.label(
-                        RichText::new(time_text)
-                            .size(19.0 * scale)
-                            .strong()
-                            .color(if paused { p.dim } else { p.accent }),
-                    );
-                });
-            });
-        });
 }
 
 fn add_subtask_row(

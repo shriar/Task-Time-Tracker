@@ -2260,7 +2260,13 @@ mod tests {
         assert_eq!(sub_names, vec!["Beta", "Zeta"]);
 
         // Add tracked time so MostTrackedToday/Total sorts can be verified.
-        let now = now_ts();
+        // Anchor at local noon so the entries stay "today" at any hour.
+        let day = today();
+        let now = Local
+            .from_local_datetime(&day.and_hms_opt(12, 0, 0).unwrap())
+            .earliest()
+            .unwrap()
+            .timestamp();
         app.db.entries.push(TimeEntry {
             id: 901,
             task_id: c,

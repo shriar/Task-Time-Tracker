@@ -115,6 +115,18 @@ BarWidget {
     onTriggered: root.nowSecs = Math.floor(Date.now() / 1000)
   }
 
+  // The app creates state.json on its first timer event, which can be long
+  // after the shell started. FileView cannot watch a missing file into
+  // existence, so retry while idle; once a timer is active the file watcher
+  // handles pause/resume/stop updates.
+  Timer {
+    interval: 2000
+    repeat: true
+    running: !root.timerRunning
+    triggeredOnStart: true
+    onTriggered: stateFile.reload()
+  }
+
   WidgetButton {
     id: button
     anchors.fill: parent

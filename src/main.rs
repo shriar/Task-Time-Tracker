@@ -130,7 +130,7 @@ log time."
 /// Start a timer from the bar reminder, launching the app if it isn't open.
 #[cfg(target_os = "linux")]
 fn start_timer(id: u64) {
-    if ipc::send(&format!("start {id}")).is_ok() {
+    if ipc::send(&format!("start {id}")).is_ok_and(|reply| reply == "ok") {
         return;
     }
     spawn_with_autostart(&format!("start:{id}"));
@@ -139,7 +139,7 @@ fn start_timer(id: u64) {
 /// Open the tracker with the Add entry dialog, launching it if needed.
 #[cfg(target_os = "linux")]
 fn log_entry() {
-    if ipc::send("log").is_ok() {
+    if ipc::send("log").is_ok_and(|reply| reply == "ok") {
         return;
     }
     spawn_with_autostart("log");

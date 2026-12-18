@@ -360,61 +360,104 @@ fn task_row(
     let rename_w = button_width(scale, 6).max(64.0);
     let mid_w = button_width(scale, 9).max(78.0);
     let del_w = button_width(scale, 6).max(64.0);
+    let actions_w = rename_w + mid_w + del_w + ACTION_GAP * 2.0;
     let trimmed_name = info.name.trim();
     let mut grip_rect = egui::Rect::NOTHING;
     let mut buttons_left = f32::INFINITY;
 
     let resp = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.set_min_width(ui.available_width());
-        if info.is_sub {
-            ui.add_space(INDENT);
-            ui.add_sized(
-                [TREE_W, row_h],
-                egui::Label::new(RichText::new("└").size(p.small()).color(p.faint))
-                    .selectable(false),
-            );
-            ui.add_space(SUB_BAR_W + SUB_GRIP_LEFT);
-        } else {
-            ui.add_space(ACCENT_W + GRIP_LEFT);
-        }
-        let (g_rect, _) = ui.allocate_exact_size(egui::vec2(GRIP_W, row_h), egui::Sense::hover());
-        grip_rect = g_rect;
-        ui.add_space(if info.is_sub {
-            SUB_GRIP_RIGHT
-        } else {
-            GRIP_RIGHT
-        });
+        let row_w = ui.available_width();
+        ui.set_min_width(row_w);
+        // Reserve the actions column first: the name truncates and optional
+        // pills drop out instead of running underneath the buttons.
+        let left_w = (row_w - actions_w - 8.0).max(80.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(left_w, row_h),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(egui::vec2(left_w, row_h));
+                if info.is_sub {
+                    ui.add_space(INDENT);
+                    ui.add_sized(
+                        [TREE_W, row_h],
+                        egui::Label::new(RichText::new("└").size(p.small()).color(p.faint))
+                            .selectable(false),
+                    );
+                    ui.add_space(SUB_BAR_W + SUB_GRIP_LEFT);
+                } else {
+                    ui.add_space(ACCENT_W + GRIP_LEFT);
+                }
+                let (g_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(GRIP_W, row_h), egui::Sense::hover());
+                grip_rect = g_rect;
+                ui.add_space(if info.is_sub {
+                    SUB_GRIP_RIGHT
+                } else {
+                    GRIP_RIGHT
+                });
 
-        if info.is_sub || info.archived {
-            ui.add(
-                egui::Label::new(RichText::new(trimmed_name).color(p.dim))
-                    .truncate()
-                    .selectable(false),
-            );
-        } else {
-            ui.add(
-                egui::Label::new(RichText::new(trimmed_name).strong())
-                    .truncate()
-                    .selectable(false),
-            );
-        }
-        if info.archived {
-            ui.add_space(6.0);
-            muted_tag(ui, p, "completed");
-        }
-        if !info.is_sub && info.n_subs > 0 {
-            ui.add_space(6.0);
-            muted_tag(
-                ui,
-                p,
-                &format!(
+                let label_room = (left_w - content_x).max(20.0);
+                let measure = |text: &str, size: f32| {
+                    let font = egui::FontId::new(size, egui::FontFamily::Monospace);
+                    ui.ctx().fonts_mut(|f| {
+                        f.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+                            .size()
+                            .x
+                    })
+                };
+                let name_px = measure(trimmed_name, 16.0 * scale);
+                let completed_w = measure("completed", p.small()) + 14.0;
+                let subs_label = format!(
                     "{} subtask{}",
                     info.n_subs,
                     if info.n_subs == 1 { "" } else { "s" }
-                ),
-            );
-        }
+                );
+                let subs_w = measure(&subs_label, p.small()) + 14.0;
+                let mut show_completed = info.archived;
+                let mut show_subs = !info.is_sub && info.n_subs > 0;
+                let pill = |on: bool, w: f32| if on { 6.0 + w } else { 0.0 };
+                if name_px + pill(show_completed, completed_w) + pill(show_subs, subs_w)
+                    > label_room
+                {
+                    if name_px + pill(show_completed, completed_w) > label_room {
+                        show_completed = false;
+                    }
+                    if name_px + pill(show_completed, completed_w) + pill(show_subs, subs_w)
+                        > label_room
+                    {
+                        show_subs = false;
+                    }
+                }
+                let pills_w = pill(show_completed, completed_w) + pill(show_subs, subs_w);
+                let name_max = (label_room - pills_w).max(20.0);
+                let mut text = RichText::new(trimmed_name);
+                if info.is_sub || info.archived {
+                    text = text.color(p.dim);
+                } else {
+                    text = text.strong();
+                }
+                if name_px <= name_max {
+                    ui.add(egui::Label::new(text).truncate().selectable(false));
+                } else {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(name_max, row_h),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(egui::Label::new(text).truncate().selectable(false));
+                        },
+                    );
+                }
+                if show_completed {
+                    ui.add_space(6.0);
+                    muted_tag(ui, p, "completed");
+                }
+                if show_subs {
+                    ui.add_space(6.0);
+                    muted_tag(ui, p, &subs_label);
+                }
+            },
+        );
 
         let buttons_resp = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = ACTION_GAP;

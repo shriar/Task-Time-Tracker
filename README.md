@@ -17,14 +17,16 @@ small platform differences.
 - Pausing freezes the elapsed time without ending the session; resuming skips
   the paused interval so totals and charts only count tracked time
 - Live elapsed counter, per-project today + average, progress bars
-- **Track / Log / Stats / Projects** tabs, 7-day / 30-day charts
+- **Track / Log / Stats / Projects** tabs, 7-day / 30-day charts, plus a
+  time-by-project pie chart and project averages on Stats
 - **Log tab**: browse any day, see the per-project breakdown, and **add,
   edit, or remove individual time entries** (project/subtask, start, end)
-- Bottom status bar: Today · This week · N days in a row
+- **Responsive layout**: rows stay readable down to the minimum window size
+  (names never get squeezed out by stats or action buttons)
 - Keyboard shortcuts: `1`–`4` tabs, `Ctrl+Q` quit (asks first while a timer
   runs), `Ctrl+H` hide, `?`/`F1` shortcut help, `Esc` close help
-- Closing the window hides it while a running timer keeps counting; quit from
-  the **Quit** button, `Ctrl+Q`, or `task-time-tracker quit`
+- Closing the window hides it (and a running timer keeps counting); quit with
+  `Ctrl+Q` or `task-time-tracker quit`
 - Quitting or a crash stops a running timer on exit or next start
 
 ## Omarchy (Linux)

@@ -35,6 +35,8 @@ struct Columns {
     bar_w: f32,
     row_h: f32,
     action_w: f32,
+    /// Drop the "· avg …" suffix when a narrow window needs the room for names.
+    show_avg: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -173,13 +175,19 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                             }
                         });
                         let stat = if live.is_some() {
-                            format!(
-                                "{} today · avg {}",
-                                format_hms(app.active_secs(now).unwrap_or(0)),
-                                format_hm(avg)
-                            )
-                        } else {
+                            if cols.show_avg {
+                                format!(
+                                    "{} today · avg {}",
+                                    format_hms(app.active_secs(now).unwrap_or(0)),
+                                    format_hm(avg)
+                                )
+                            } else {
+                                format!("{} today", format_hms(app.active_secs(now).unwrap_or(0)))
+                            }
+                        } else if cols.show_avg {
                             format!("{} today · avg {}", format_hm(secs), format_hm(avg))
+                        } else {
+                            format!("{} today", format_hm(secs))
                         };
                         let (parent_rect, arrange) = row(
                             app,
@@ -362,24 +370,47 @@ fn running_banner(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, id: u64, now: 
                 } else {
                     crate::ui_kit::accent_tag(ui, p, "Now tracking");
                 }
-                ui.label(RichText::new(name).strong().color(p.text));
+                let time_text = format_hms(secs);
+                let toggle_label = if paused { "Resume" } else { "Pause" };
+                let toggle_w = if paused { 66.0 } else { 62.0 };
+                let stop_w = 58.0;
+                let time_font = egui::FontId::new(19.0 * scale, egui::FontFamily::Monospace);
+                let time_w = ui.ctx().fonts_mut(|f| {
+                    f.layout_no_wrap(time_text.clone(), time_font, egui::Color32::PLACEHOLDER)
+                        .size()
+                        .x
+                });
+                // Stop + gap + toggle + gap + time + gap before the name.
+                let right_w = stop_w + 8.0 + toggle_w + 8.0 + time_w + 8.0;
+                let name_w = (ui.available_width() - right_w).max(48.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(name_w, 24.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_size(egui::vec2(name_w, 24.0));
+                        ui.add(
+                            egui::Label::new(RichText::new(&name).strong().color(p.text))
+                                .truncate()
+                                .selectable(false),
+                        )
+                        .on_hover_text(name.clone());
+                    },
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if styled_button(
                         ui,
                         p,
                         "Stop",
-                        58.0,
+                        stop_w,
                         26.0,
                         egui::vec2(12.0, 2.0),
-                        Kind::Primary,
+                        Kind::Secondary,
                     )
                     .clicked()
                     {
                         app.stop_running();
                     }
-                    let toggle_label = if paused { "Resume" } else { "Pause" };
-                    let toggle_w = if paused { 66.0 } else { 62.0 };
                     if styled_button(
                         ui,
                         p,
@@ -387,7 +418,7 @@ fn running_banner(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, id: u64, now: 
                         toggle_w,
                         26.0,
                         egui::vec2(10.0, 2.0),
-                        Kind::SoftAccent,
+                        Kind::Primary,
                     )
                     .clicked()
                     {
@@ -398,7 +429,7 @@ fn running_banner(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, id: u64, now: 
                         }
                     }
                     ui.label(
-                        RichText::new(format_hms(secs))
+                        RichText::new(time_text)
                             .size(19.0 * scale)
                             .strong()
                             .color(if paused { p.dim } else { p.accent }),
@@ -459,11 +490,11 @@ fn columns(app: &TrackerApp, ui: &Ui, tops: &[Task]) -> Columns {
     let scale = app.palette.text_scale;
     let row_h = (26.0 * scale).clamp(24.0, 32.0);
     let action_w = (26.0 * scale).clamp(24.0, 32.0);
-    let bar_w = (118.0 * scale).clamp(90.0, 140.0);
     let font = egui::FontId::new(16.0 * scale, egui::FontFamily::Monospace);
-    let measure = |text: &str| {
+    let small_font = egui::FontId::new(app.palette.small(), egui::FontFamily::Monospace);
+    let measure = |text: &str, font: egui::FontId| {
         ui.ctx().fonts_mut(|f| {
-            f.layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            f.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
                 .size()
                 .x
         })
@@ -471,24 +502,35 @@ fn columns(app: &TrackerApp, ui: &Ui, tops: &[Task]) -> Columns {
 
     let mut widest = 0.0f32;
     for task in tops {
-        widest = widest.max(PARENT_PREFIX + measure(&task.name));
+        widest = widest.max(PARENT_PREFIX + measure(&task.name, font.clone()));
         for sub in app.subtasks(task.id) {
-            widest = widest.max(SUB_PREFIX + measure(&sub.name));
+            widest = widest.max(SUB_PREFIX + measure(&sub.name, font.clone()));
         }
     }
 
-    let stats_reserve = (250.0 * scale).max(180.0);
     // Three slots (complete, stop, pause/resume) so live rows never shift stats.
     let actions_w = action_w * 3.0 + ACTION_GAP * 2.0;
-    let max_name_w =
-        (ui.available_width() - bar_w - STAT_GAP - stats_reserve - actions_w - RIGHT_GAP).max(80.0);
-    let name_w = (widest + NAME_GAP).min(max_name_w).max(60.0);
+    let avail = ui.available_width().max(120.0);
+    let max_bar_w = (118.0 * scale).clamp(90.0, 140.0);
+    let min_bar_w = (64.0 * scale).max(52.0);
+    let stats_avg_w = measure("88h 88m today · avg 88h 88m", small_font.clone());
+    let stats_short_w = measure("00:00:00 today", small_font);
+    let name_wanted = (widest + NAME_GAP).max(120.0);
+    let fixed = actions_w + RIGHT_GAP + STAT_GAP;
+
+    // Names come first: only keep the "· avg …" suffix when it fits without
+    // squeezing them, and shorten the bar before truncating any name.
+    let show_avg = avail >= fixed + max_bar_w + stats_avg_w + name_wanted;
+    let stats_w = if show_avg { stats_avg_w } else { stats_short_w };
+    let bar_w = (avail - fixed - stats_w - name_wanted).clamp(min_bar_w, max_bar_w);
+    let name_w = (avail - fixed - stats_w - bar_w).min(name_wanted).max(70.0);
 
     Columns {
         name_w,
         bar_w,
         row_h,
         action_w,
+        show_avg,
     }
 }
 

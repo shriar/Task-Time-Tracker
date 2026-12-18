@@ -1,7 +1,7 @@
 use chrono::{Days, NaiveDate};
-use eframe::egui::{self, Align2, CornerRadius, FontId, Margin, RichText, Stroke, Ui};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText, Stroke, Ui};
 
-use crate::app::TrackerApp;
+use crate::app::{Tab, TrackerApp};
 use crate::model::{format_hm, now_ts, today};
 use crate::theme::Palette;
 use crate::ui_kit::{card, color_bar, empty_state, fill_width, muted_tag, segment_button};
@@ -89,6 +89,31 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
             ui.label(RichText::new(range_label).size(p.small()).color(p.dim));
             ui.add_space(12.0);
 
+            if total == 0 {
+                // One quiet empty state beats a stack of zeroed cards.
+                let has_older = !app.db.entries.is_empty() && app.graph_days == 7;
+                let action = if has_older {
+                    "Show 30 days"
+                } else {
+                    "Go to Track"
+                };
+                if empty_state(
+                    ui,
+                    &p,
+                    "○",
+                    "No activity in this range",
+                    "Start a timer on Track or add an entry in Log.",
+                    Some(action),
+                ) {
+                    if has_older {
+                        app.graph_days = 30;
+                    } else {
+                        app.tab = Tab::Track;
+                    }
+                }
+                return;
+            }
+
             let best_sub = if best_secs > 0 {
                 best.0.format("%b %d").to_string()
             } else {
@@ -133,6 +158,42 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                     });
                     ui.add_space(4.0);
                     activity_chart(ui, &p, &days, max_raw);
+                });
+            ui.add_space(12.0);
+
+            let mut shares: Vec<(crate::model::Task, i64)> = app
+                .all_projects()
+                .into_iter()
+                .filter_map(|task| {
+                    let secs = app.combined_range_secs(task.id, range_start, range_end, now);
+                    (secs > 0).then_some((task, secs))
+                })
+                .collect();
+            shares.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase()))
+            });
+            card(&p)
+                .inner_margin(Margin {
+                    left: 16,
+                    right: 16,
+                    top: 12,
+                    bottom: 12,
+                })
+                .show(ui, |ui| {
+                    fill_width(ui);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Time by project").strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("last {} days", n))
+                                    .size(p.small())
+                                    .color(p.dim),
+                            );
+                        });
+                    });
+                    ui.add_space(8.0);
+                    project_pie(ui, &p, &shares, total);
                 });
             ui.add_space(12.0);
 
@@ -205,6 +266,179 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                     });
             }
         });
+}
+
+fn project_pie(ui: &mut Ui, p: &Palette, items: &[(crate::model::Task, i64)], total: i64) {
+    if items.is_empty() || total <= 0 {
+        ui.add_space(12.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new("No tracked time in this range").color(p.dim));
+        });
+        ui.add_space(12.0);
+        return;
+    }
+    let size = (190.0 * p.text_scale).clamp(150.0, 235.0);
+    let colors: Vec<Color32> = items.iter().map(|(t, _)| p.task_color(t.id)).collect();
+    if ui.available_width() >= 520.0 {
+        ui.horizontal(|ui| {
+            let hovered = pie_disc(ui, p, items, &colors, total, size);
+            ui.add_space(22.0);
+            let avail = ui.available_width();
+            ui.allocate_ui_with_layout(
+                egui::vec2(avail, size),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_width(avail);
+                    pie_legend(ui, p, items, &colors, total, hovered);
+                },
+            );
+        });
+    } else {
+        ui.vertical_centered(|ui| {
+            let _ = pie_disc(ui, p, items, &colors, total, size);
+        });
+        ui.add_space(12.0);
+        pie_legend(ui, p, items, &colors, total, None);
+    }
+}
+
+fn pie_disc(
+    ui: &mut Ui,
+    p: &Palette,
+    items: &[(crate::model::Task, i64)],
+    colors: &[Color32],
+    total: i64,
+    size: f32,
+) -> Option<usize> {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let center = rect.center();
+    let radius = (size * 0.5 - 4.5).max(1.0);
+
+    let mut hovered = None;
+    if resp.hovered()
+        && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+    {
+        let v = pos - center;
+        if v.length() <= radius {
+            let relative = v.y.atan2(v.x) + std::f32::consts::FRAC_PI_2;
+            let angle = relative.rem_euclid(std::f32::consts::TAU);
+            let frac = angle / std::f32::consts::TAU;
+            let mut acc = 0.0f32;
+            for (i, (_, secs)) in items.iter().enumerate() {
+                let share = *secs as f32 / total as f32;
+                if frac >= acc && frac < acc + share {
+                    hovered = Some(i);
+                    break;
+                }
+                acc += share;
+            }
+        }
+    }
+
+    let gap = if items.len() > 1 { 0.012 } else { 0.0 };
+    let mut start = -std::f32::consts::FRAC_PI_2;
+    for (i, ((_, secs), color)) in items.iter().zip(colors).enumerate() {
+        let sweep = std::f32::consts::TAU * (*secs as f32 / total as f32);
+        let a0 = start + gap * 0.5;
+        let a1 = start + sweep - gap * 0.5;
+        if a1 > a0 {
+            let fill = if hovered == Some(i) {
+                p.mix(*color, Color32::WHITE, 0.18)
+            } else {
+                *color
+            };
+            let r = radius + if hovered == Some(i) { 3.0 } else { 0.0 };
+            draw_wedge(&painter, center, r, a0, a1, fill);
+        }
+        start += sweep;
+    }
+    painter.circle_stroke(center, radius + 1.0, Stroke::new(1.0, p.border()));
+
+    if let Some(idx) = hovered
+        && let Some((task, secs)) = items.get(idx)
+    {
+        let pct = (*secs as f32 / total as f32) * 100.0;
+        let _ = resp.on_hover_ui_at_pointer(|ui| {
+            ui.label(RichText::new(&task.name).strong());
+            ui.label(format!("{} · {:.1}%", format_hm(*secs), pct));
+        });
+    }
+    hovered
+}
+
+fn draw_wedge(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    start: f32,
+    end: f32,
+    fill: Color32,
+) {
+    if radius <= 0.0 || end <= start {
+        return;
+    }
+    let segs = (((end - start) / (std::f32::consts::TAU / 72.0)).ceil() as usize).max(1);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, fill);
+    for i in 0..=segs {
+        let a = start + (end - start) * (i as f32 / segs as f32);
+        mesh.colored_vertex(center + egui::vec2(a.cos(), a.sin()) * radius, fill);
+    }
+    for i in 0..segs {
+        mesh.add_triangle(0, i as u32 + 1, i as u32 + 2);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn pie_legend(
+    ui: &mut Ui,
+    p: &Palette,
+    items: &[(crate::model::Task, i64)],
+    colors: &[Color32],
+    total: i64,
+    hovered: Option<usize>,
+) {
+    let row_h = (25.0 * p.text_scale).clamp(22.0, 30.0);
+    for (idx, ((task, secs), color)) in items.iter().zip(colors).enumerate() {
+        let pct = (*secs as f32 / total as f32) * 100.0;
+        egui::Frame::new()
+            .fill(if hovered == Some(idx) {
+                p.mix(p.card(), p.text, 0.05)
+            } else {
+                Color32::TRANSPARENT
+            })
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin {
+                left: 4,
+                right: 4,
+                top: 2,
+                bottom: 2,
+            })
+            .show(ui, |ui| {
+                fill_width(ui);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.set_min_width(ui.available_width());
+                    color_bar(ui, *color, (row_h - 8.0).max(12.0));
+                    ui.add_space(8.0);
+                    let mut name = RichText::new(&task.name);
+                    if task.archived {
+                        name = name.color(p.dim);
+                    }
+                    ui.add(egui::Label::new(name).truncate());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.label(
+                            RichText::new(format!("{:.1}%", pct))
+                                .size(p.small())
+                                .color(p.dim),
+                        );
+                        ui.label(RichText::new(format_hm(*secs)).strong().color(p.text));
+                    });
+                });
+            });
+    }
 }
 
 fn kpi_tiles(ui: &mut Ui, p: &Palette, tiles: &[(&str, String, String)]) {
@@ -360,9 +594,21 @@ fn activity_chart(ui: &mut Ui, p: &Palette, days: &[(NaiveDate, i64)], max_raw: 
                         fill,
                     );
                     if n <= 10 || i == best_i || i == n - 1 || hovered {
+                        // Right-align the final value so it never clips at the card edge.
+                        let (pos, align) = if i == n - 1 {
+                            (
+                                egui::pos2(rect.right() - 2.0, bar.top() - 4.0),
+                                Align2::RIGHT_BOTTOM,
+                            )
+                        } else {
+                            (
+                                egui::pos2(bar.center().x, bar.top() - 4.0),
+                                Align2::CENTER_BOTTOM,
+                            )
+                        };
                         painter.text(
-                            egui::pos2(bar.center().x, bar.top() - 4.0),
-                            Align2::CENTER_BOTTOM,
+                            pos,
+                            align,
                             format_hm(*secs),
                             label_font.clone(),
                             if i == n - 1 { p.text } else { p.dim },
@@ -370,9 +616,20 @@ fn activity_chart(ui: &mut Ui, p: &Palette, days: &[(NaiveDate, i64)], max_raw: 
                     }
                 }
                 if n <= 10 || i % 5 == 0 || i == n - 1 {
+                    let (pos, align) = if i == n - 1 {
+                        (
+                            egui::pos2(rect.right() - 2.0, rect.bottom() - 2.0),
+                            Align2::RIGHT_BOTTOM,
+                        )
+                    } else {
+                        (
+                            egui::pos2(x0 + slot_w / 2.0, rect.bottom() - 2.0),
+                            Align2::CENTER_BOTTOM,
+                        )
+                    };
                     painter.text(
-                        egui::pos2(x0 + slot_w / 2.0, rect.bottom() - 2.0),
-                        Align2::CENTER_BOTTOM,
+                        pos,
+                        align,
                         d.format("%b %d").to_string(),
                         label_font.clone(),
                         if i == n - 1 { p.text } else { p.dim },

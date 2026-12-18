@@ -83,12 +83,10 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                         CONTROL_HEIGHT,
                         CONTROL_HEIGHT,
                         Kind::Ghost,
-                    ) {
-                        if let Some(d) = app.history_date.succ_opt() {
-                            if d <= today() {
-                                app.history_date = d;
-                            }
-                        }
+                    ) && let Some(d) = app.history_date.succ_opt()
+                        && d <= today()
+                    {
+                        app.history_date = d;
                     }
                     ui.label(RichText::new(date_label).strong());
                     if icon_action(
@@ -99,10 +97,9 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                         CONTROL_HEIGHT,
                         CONTROL_HEIGHT,
                         Kind::Ghost,
-                    ) {
-                        if let Some(d) = app.history_date.pred_opt() {
-                            app.history_date = d;
-                        }
+                    ) && let Some(d) = app.history_date.pred_opt()
+                    {
+                        app.history_date = d;
                     }
                     if !tasks.is_empty() {
                         ui.add_space(4.0);
@@ -130,85 +127,95 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
             }
 
             // Summary card: total, counts, and a per-project share bar.
-            card(&p)
-                .inner_margin(Margin {
-                    left: 16,
-                    right: 16,
-                    top: 12,
-                    bottom: 12,
-                })
-                .show(ui, |ui| {
-                    fill_width(ui);
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("Total tracked").size(p.small()).color(p.dim));
-                            ui.label(
-                                RichText::new(format_hm(total))
-                                    .size(26.0 * p.text_scale)
-                                    .strong()
-                                    .color(p.text),
+            if total > 0 {
+                card(&p)
+                    .inner_margin(Margin {
+                        left: 16,
+                        right: 16,
+                        top: 12,
+                        bottom: 12,
+                    })
+                    .show(ui, |ui| {
+                        fill_width(ui);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Total tracked").size(p.small()).color(p.dim),
+                                );
+                                ui.label(
+                                    RichText::new(format_hm(total))
+                                        .size(26.0 * p.text_scale)
+                                        .strong()
+                                        .color(p.text),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    muted_tag(
+                                        ui,
+                                        &p,
+                                        &format!(
+                                            "{} session{}",
+                                            sessions,
+                                            if sessions == 1 { "" } else { "s" }
+                                        ),
+                                    );
+                                    muted_tag(
+                                        ui,
+                                        &p,
+                                        &format!(
+                                            "{} project{}",
+                                            active_projects,
+                                            if active_projects == 1 { "" } else { "s" }
+                                        ),
+                                    );
+                                },
                             );
                         });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            muted_tag(
-                                ui,
-                                &p,
-                                &format!(
-                                    "{} session{}",
-                                    sessions,
-                                    if sessions == 1 { "" } else { "s" }
-                                ),
-                            );
-                            muted_tag(
-                                ui,
-                                &p,
-                                &format!(
-                                    "{} project{}",
-                                    active_projects,
-                                    if active_projects == 1 { "" } else { "s" }
-                                ),
-                            );
-                        });
-                    });
-                    ui.add_space(8.0);
-                    let full_w = ui.available_width();
-                    let (bar_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(full_w, 6.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(bar_rect, egui::CornerRadius::same(3), p.soft_track());
-                    let shares: Vec<(u64, f32)> = tops
-                        .iter()
-                        .filter_map(|t| {
-                            let secs = app.combined_secs_on_day(t.id, day, now);
-                            (secs > 0).then_some((t.id, secs as f32))
-                        })
-                        .collect();
-                    if total > 0 && !shares.is_empty() {
-                        let gap = 2.0;
-                        let usable =
-                            (bar_rect.width() - gap * (shares.len() as f32 - 1.0)).max(1.0);
-                        let mut x = bar_rect.left();
-                        for (id, secs) in shares {
-                            let w = ((secs / total as f32) * usable)
-                                .max(2.0)
-                                .min((bar_rect.right() - x).max(0.0));
-                            if w <= 0.0 {
-                                break;
+                        ui.add_space(8.0);
+                        let full_w = ui.available_width();
+                        let (bar_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(full_w, 6.0), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            bar_rect,
+                            egui::CornerRadius::same(3),
+                            p.soft_track(),
+                        );
+                        let shares: Vec<(u64, f32)> = tops
+                            .iter()
+                            .filter_map(|t| {
+                                let secs = app.combined_secs_on_day(t.id, day, now);
+                                (secs > 0).then_some((t.id, secs as f32))
+                            })
+                            .collect();
+                        if !shares.is_empty() {
+                            let gap = 2.0;
+                            let usable =
+                                (bar_rect.width() - gap * (shares.len() as f32 - 1.0)).max(1.0);
+                            let mut x = bar_rect.left();
+                            for (id, secs) in shares {
+                                let w = ((secs / total as f32) * usable)
+                                    .max(2.0)
+                                    .min((bar_rect.right() - x).max(0.0));
+                                if w <= 0.0 {
+                                    break;
+                                }
+                                let seg = egui::Rect::from_min_size(
+                                    egui::pos2(x, bar_rect.top()),
+                                    egui::vec2(w, bar_rect.height()),
+                                );
+                                ui.painter().rect_filled(
+                                    seg,
+                                    egui::CornerRadius::same(3),
+                                    p.task_color(id),
+                                );
+                                x += w + gap;
                             }
-                            let seg = egui::Rect::from_min_size(
-                                egui::pos2(x, bar_rect.top()),
-                                egui::vec2(w, bar_rect.height()),
-                            );
-                            ui.painter().rect_filled(
-                                seg,
-                                egui::CornerRadius::same(3),
-                                p.task_color(id),
-                            );
-                            x += w + gap;
                         }
-                    }
-                });
+                    });
+            }
 
             if total > 0 && has_rows {
                 ui.add_space(12.0);
@@ -357,12 +364,6 @@ fn entries_card(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, entries: &[TimeE
     let scale = p.text_scale;
     let row_h = (26.0 * scale).clamp(24.0, 32.0);
     let action_h = (24.0 * scale).clamp(22.0, 28.0);
-    let time_w = (132.0 * scale).max(108.0);
-    let dur_w = (78.0 * scale).max(62.0);
-    let edit_w = button_width(scale, 6).max(62.0);
-    let del_w = button_width(scale, 6).max(68.0);
-    let actions_w = edit_w + del_w + 4.0;
-    let gap = (12.0 * scale).max(10.0);
     let head_h = (p.small() + 8.0).max(20.0);
 
     let mut sorted: Vec<TimeEntry> = entries.to_vec();
@@ -416,7 +417,26 @@ fn entries_card(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, entries: &[TimeE
             }
 
             let full_w = ui.available_width();
-            let name_w = (full_w - time_w - dur_w - actions_w - gap * 3.0).max(110.0);
+            // Generous columns at normal widths; tighter ones in narrow
+            // windows so the project name and both actions always fit.
+            let wide_time = (132.0 * scale).max(108.0);
+            let wide_dur = (78.0 * scale).max(62.0);
+            let wide_edit = button_width(scale, 6).max(62.0);
+            let wide_del = button_width(scale, 6).max(68.0);
+            let wide_gap = (12.0 * scale).max(10.0);
+            let wide_fixed = wide_time + wide_dur + wide_edit + wide_del + 4.0 + wide_gap * 3.0;
+            let (gap, time_w, dur_w, edit_w, del_w) = if full_w - wide_fixed >= 140.0 * scale {
+                (wide_gap, wide_time, wide_dur, wide_edit, wide_del)
+            } else {
+                let gap = (8.0 * scale).max(6.0);
+                let time_w = (104.0 * scale).max(88.0);
+                let dur_w = (62.0 * scale).max(60.0);
+                let edit_w = button_width(scale, 4).max(56.0);
+                let del_w = button_width(scale, 6).max(68.0);
+                (gap, time_w, dur_w, edit_w, del_w)
+            };
+            let actions_w = edit_w + del_w + 4.0;
+            let name_w = (full_w - time_w - dur_w - actions_w - gap * 3.0).max(90.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.set_min_width(ui.available_width());

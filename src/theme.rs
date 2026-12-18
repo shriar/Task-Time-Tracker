@@ -142,12 +142,11 @@ fn load_omarchy() -> Palette {
     ] {
         if let Ok(text) = std::fs::read_to_string(&path) {
             let values = parse_values(&text);
-            if let Some(v) = values.get("font.base-size") {
-                if let Ok(n) = v.parse::<f32>() {
-                    if n > 0.0 {
-                        base_size = Some(n);
-                    }
-                }
+            if let Some(v) = values.get("font.base-size")
+                && let Ok(n) = v.parse::<f32>()
+                && n > 0.0
+            {
+                base_size = Some(n);
             }
         }
     }
@@ -326,15 +325,15 @@ fn strip_comment(raw: &str) -> &str {
 
 #[cfg(target_os = "linux")]
 fn parse_value(raw: &str) -> String {
-    if let Some(rest) = raw.strip_prefix('"') {
-        if let Some(end) = rest.find('"') {
-            return rest[..end].to_owned();
-        }
+    if let Some(rest) = raw.strip_prefix('"')
+        && let Some(end) = rest.find('"')
+    {
+        return rest[..end].to_owned();
     }
-    if let Some(rest) = raw.strip_prefix('\'') {
-        if let Some(end) = rest.find('\'') {
-            return rest[..end].to_owned();
-        }
+    if let Some(rest) = raw.strip_prefix('\'')
+        && let Some(end) = rest.find('\'')
+    {
+        return rest[..end].to_owned();
     }
     raw.split_whitespace().next().unwrap_or("").to_owned()
 }
@@ -536,10 +535,10 @@ fn find_mono_font() -> Option<Vec<u8>> {
         .ok()?;
     if out.status.success() {
         let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if !path.is_empty() {
-            if let Ok(bytes) = std::fs::read(path) {
-                return Some(bytes);
-            }
+        if !path.is_empty()
+            && let Ok(bytes) = std::fs::read(path)
+        {
+            return Some(bytes);
         }
     }
     None

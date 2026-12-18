@@ -101,10 +101,10 @@ fn data_dir() -> PathBuf {
 #[cfg(not(windows))]
 fn migrate_portable_data(target: &Path) {
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("tasks_data.json"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("tasks_data.json"));
     }
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("tasks_data.json"));

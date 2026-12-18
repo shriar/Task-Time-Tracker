@@ -78,7 +78,7 @@ pub fn show(app: &mut TrackerApp, ctx: &egui::Context) {
                                 68.0,
                                 26.0,
                                 egui::vec2(10.0, 2.0),
-                                Kind::SoftAccent,
+                                Kind::Primary,
                             )
                             .clicked()
                             {
@@ -94,8 +94,8 @@ pub fn show(app: &mut TrackerApp, ctx: &egui::Context) {
                                 "Stop",
                                 0.0,
                                 26.0,
-                                egui::vec2(14.0, 2.0),
-                                Kind::Primary,
+                                egui::vec2(12.0, 2.0),
+                                Kind::Secondary,
                             )
                             .clicked()
                             {

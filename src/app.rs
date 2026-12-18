@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use chrono::{Datelike, Days, NaiveDate};
+use chrono::NaiveDate;
 use eframe::egui::{self, RichText};
 
 use crate::model::*;
@@ -42,8 +42,8 @@ pub enum TaskSort {
 }
 
 use crate::ui_kit::{
-    self, CONTENT_MARGIN_X, CONTROL_HEIGHT, Kind, button, danger_button, ghost_button, icon_action,
-    nav_button, primary_button,
+    self, CONTENT_MARGIN_X, CONTROL_HEIGHT, Kind, button, danger_button, icon_action, nav_button,
+    primary_button,
 };
 
 /// Inline modal editor for adding or editing one time-log entry.
@@ -57,6 +57,9 @@ pub struct EntryEditor {
     pub running: bool,
     pub paused: bool,
     pub error: Option<String>,
+    /// False on the frame the dialog opens, so the Enter that opened it
+    /// doesn't submit the defaults straight away.
+    pub armed: bool,
 }
 
 pub struct TrackerApp {
@@ -599,7 +602,7 @@ impl TrackerApp {
                             primary_button(ui, &p, "Add entry", 0.0).clicked()
                         };
                         let cancel_clicked = button(ui, &p, "Cancel", 0.0).clicked();
-                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let enter = editor.armed && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         if cancel_clicked {
                             close = true;
                         }
@@ -650,6 +653,7 @@ impl TrackerApp {
                 });
             });
         if !close {
+            editor.armed = true;
             self.log_editor = Some(editor);
         }
     }
@@ -970,6 +974,7 @@ impl TrackerApp {
             running: false,
             paused: false,
             error: None,
+            armed: false,
         });
     }
 
@@ -991,6 +996,7 @@ impl TrackerApp {
             running: entry.is_active(),
             paused: entry.is_paused(),
             error: None,
+            armed: false,
         });
     }
 
@@ -1275,6 +1281,33 @@ impl TrackerApp {
         total
     }
 
+    /// Own + subtasks whose start day falls between `from` and `to` (inclusive).
+    pub fn combined_range_secs(
+        &self,
+        task_id: u64,
+        from: NaiveDate,
+        to: NaiveDate,
+        now: i64,
+    ) -> i64 {
+        let mut ids = vec![task_id];
+        ids.extend(
+            self.db
+                .tasks
+                .iter()
+                .filter(|t| t.parent_id == Some(task_id))
+                .map(|t| t.id),
+        );
+        self.db
+            .entries
+            .iter()
+            .filter(|e| {
+                let d = day_of(e.start);
+                ids.contains(&e.task_id) && d >= from && d <= to
+            })
+            .map(|e| e.duration_secs(now))
+            .sum()
+    }
+
     /// Own + subtasks, across all time.
     pub fn combined_total_secs(&self, task_id: u64, now: i64) -> i64 {
         let mut ids = vec![task_id];
@@ -1308,18 +1341,6 @@ impl TrackerApp {
             .iter()
             .filter(|e| e.task_id == task_id && day_of(e.start) == day)
             .count()
-    }
-
-    /// Monday-start week containing today.
-    pub fn week_total(&self, now: i64) -> i64 {
-        let dow = today().weekday().num_days_from_monday() as u64;
-        let start = today()
-            .checked_sub_days(Days::new(dow))
-            .unwrap_or_else(today);
-        (0..7)
-            .filter_map(|i| start.checked_add_days(Days::new(i)))
-            .map(|d| self.day_total(d, now))
-            .sum()
     }
 
     /// Consecutive days with tracked time (today, or yesterday if today is empty).
@@ -1471,7 +1492,6 @@ impl eframe::App for TrackerApp {
                         }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let room = ui.available_width();
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if icon_action(
                             ui,
@@ -1484,7 +1504,11 @@ impl eframe::App for TrackerApp {
                         ) {
                             self.show_help = !self.show_help;
                         }
-                        if room > 300.0
+                        // What's left of the bar for the live timer, after the
+                        // tabs and the help button.
+                        let room = ui.available_width();
+                        let controls_need = if paused { 212.0 } else { 162.0 };
+                        if room > controls_need
                             && active_id.is_some()
                             && let (Some(name), Some(secs)) = (&active_name, active_secs)
                         {
@@ -1495,7 +1519,7 @@ impl eframe::App for TrackerApp {
                                 "Stop timer",
                                 26.0,
                                 CONTROL_HEIGHT,
-                                Kind::Primary,
+                                Kind::Secondary,
                             ) {
                                 self.stop_running();
                             }
@@ -1511,7 +1535,7 @@ impl eframe::App for TrackerApp {
                                 tip,
                                 26.0,
                                 CONTROL_HEIGHT,
-                                Kind::SoftAccent,
+                                Kind::Primary,
                             ) {
                                 if action.is_some() {
                                     self.pause_running();
@@ -1519,62 +1543,21 @@ impl eframe::App for TrackerApp {
                                     self.resume_running();
                                 }
                             }
-                            running_chip(ui, &palette, name, secs, paused);
-                        }
-                    });
-                });
-            });
-
-        // Footer: window actions, plus today's totals on Stats.
-        egui::Panel::bottom("status")
-            .frame(
-                egui::Frame::NONE
-                    .fill(palette.card())
-                    .inner_margin(egui::Margin {
-                        left: CONTENT_MARGIN_X,
-                        right: CONTENT_MARGIN_X,
-                        top: 7,
-                        bottom: 7,
-                    }),
-            )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    // These totals belong to Stats only; other tabs keep the
-                    // footer for window actions.
-                    if self.tab == Tab::Stats {
-                        let streak = self.streak(now);
-                        let streak_text = if streak == 1 {
-                            "1 day".to_owned()
-                        } else {
-                            format!("{streak} days")
-                        };
-                        footer_metric(
-                            ui,
-                            &palette,
-                            "Today",
-                            &format_hm(self.day_total(today(), now)),
-                        );
-                        footer_dot(ui, &palette);
-                        footer_metric(ui, &palette, "This week", &format_hm(self.week_total(now)));
-                        footer_dot(ui, &palette);
-                        footer_metric(ui, &palette, "Streak", &streak_text);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        if danger_button(ui, &palette, "Quit", 0.0, 26.0)
-                            .on_hover_text("Quit (Ctrl+Q)")
-                            .clicked()
-                        {
-                            self.request_quit(ui.ctx());
-                        }
-                        if ghost_button(ui, &palette, "Hide", 0.0, 26.0)
-                            .on_hover_text(
-                                "Hide the window; a running timer keeps counting (Ctrl+H)",
-                            )
-                            .clicked()
-                        {
-                            self.set_window_visible(ui.ctx(), false);
+                            // Narrow windows keep the elapsed time and controls
+                            // but drop the task name from the chip: a stub of a
+                            // word or two is just clutter.
+                            let name_chars = ((room - controls_need) / (7.6 * palette.text_scale))
+                                .floor()
+                                .clamp(0.0, 18.0)
+                                as usize;
+                            running_chip(
+                                ui,
+                                &palette,
+                                name,
+                                secs,
+                                paused,
+                                if name_chars >= 12 { name_chars } else { 0 },
+                            );
                         }
                     });
                 });
@@ -1677,8 +1660,19 @@ fn short_name(name: &str, max_chars: usize) -> String {
     out
 }
 
-fn running_chip(ui: &mut egui::Ui, p: &Palette, name: &str, secs: i64, paused: bool) {
-    let name = short_name(name, 18);
+fn running_chip(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    name: &str,
+    secs: i64,
+    paused: bool,
+    name_chars: usize,
+) {
+    let name = if name_chars > 0 {
+        short_name(name, name_chars)
+    } else {
+        String::new()
+    };
     let fill = if paused {
         p.mix(p.card(), p.track, 0.32)
     } else {
@@ -1711,9 +1705,11 @@ fn running_chip(ui: &mut egui::Ui, p: &Palette, name: &str, secs: i64, paused: b
                         .strong()
                         .color(time_color),
                 );
-                ui.label(egui::RichText::new(name).size(p.small()).color(p.text));
                 if paused {
                     ui.label(egui::RichText::new("paused").size(p.small()).color(p.dim));
+                }
+                if !name.is_empty() {
+                    ui.label(egui::RichText::new(name).size(p.small()).color(p.text));
                 }
                 let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
                 ui.painter().circle_filled(
@@ -1723,22 +1719,6 @@ fn running_chip(ui: &mut egui::Ui, p: &Palette, name: &str, secs: i64, paused: b
                 );
             });
         });
-}
-
-fn footer_metric(ui: &mut egui::Ui, p: &Palette, label: &str, value: &str) {
-    ui.label(egui::RichText::new(label).size(p.small()).color(p.dim));
-    ui.label(
-        egui::RichText::new(value)
-            .size(p.small())
-            .strong()
-            .color(p.text),
-    );
-}
-
-fn footer_dot(ui: &mut egui::Ui, p: &Palette) {
-    ui.add_space(2.0);
-    ui.label(egui::RichText::new("·").size(p.small()).color(p.faint));
-    ui.add_space(2.0);
 }
 
 #[cfg(test)]
@@ -2079,15 +2059,13 @@ mod tests {
         let now = t0 + 90_000;
         assert_eq!(app.task_secs_on_day(pid, day, now), 3600);
         assert_eq!(app.combined_secs_on_day(pid, day, now), 5400);
+        assert_eq!(app.combined_range_secs(pid, day, day, now), 5400);
+        assert_eq!(app.combined_range_secs(pid, day1, day, now), 12_600);
         assert_eq!(app.day_total(day, now), 12_600);
         assert_eq!(app.day_total(day1, now), 7200);
         assert_eq!(app.sessions_on_day(pid, day), 1);
         assert_eq!(app.combined_avg_per_day(pid, now), 6300);
         assert_eq!(app.streak(now), 2);
-
-        let yesterday_in_week = day.weekday().num_days_from_monday() > 0;
-        let expected_week = 12_600 + if yesterday_in_week { 7200 } else { 0 };
-        assert_eq!(app.week_total(now), expected_week);
 
         // Running entries count live time.
         let start = t0 + 100;

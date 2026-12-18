@@ -1,8 +1,8 @@
 //! Single-instance window control over a Unix socket.
 //!
 //! `task-time-tracker open` (and clicking the bar widget) asks the running
-//! window to show itself; `pause`, `resume`, `stop` and `quit` reach it from
-//! the bar and CLI too.
+//! window to show itself; `pause`, `resume`, `stop`, `start <id>`, `log` and
+//! `quit` reach it from the bar and CLI too.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -23,6 +23,10 @@ pub enum Command {
     Pause,
     Resume,
     Stop,
+    /// Start a timer for this task id (from the bar's record-time reminder).
+    Start(u64),
+    /// Show the window on the Log tab with the add-entry dialog open.
+    Log,
     Quit,
 }
 
@@ -89,12 +93,24 @@ fn accept_loop(listener: UnixListener, tx: Sender<Command>, ctx: egui::Context) 
 }
 
 fn dispatch(command: &str, tx: &Sender<Command>) -> &'static str {
+    if let Some(rest) = command.strip_prefix("start ") {
+        let Ok(id) = rest.trim().parse::<u64>() else {
+            return "bad";
+        };
+        return if tx.send(Command::Start(id)).is_ok() {
+            "ok"
+        } else {
+            "gone"
+        };
+    }
     let parsed = match command {
         "show" | "open" => Command::Show,
         "pause" => Command::Pause,
         "resume" => Command::Resume,
         "stop" => Command::Stop,
+        "log" => Command::Log,
         "quit" => Command::Quit,
+        "start" => return "bad",
         _ => return "unknown",
     };
     if tx.send(parsed).is_ok() {
@@ -115,12 +131,18 @@ mod tests {
         assert_eq!(dispatch("pause", &tx), "ok");
         assert_eq!(dispatch("resume", &tx), "ok");
         assert_eq!(dispatch("stop", &tx), "ok");
+        assert_eq!(dispatch("start 7", &tx), "ok");
+        assert_eq!(dispatch("log", &tx), "ok");
         assert_eq!(dispatch("quit", &tx), "ok");
+        assert_eq!(dispatch("start", &tx), "bad");
+        assert_eq!(dispatch("start nope", &tx), "bad");
         assert_eq!(dispatch("bogus", &tx), "unknown");
         assert_eq!(rx.try_recv().unwrap(), Command::Show);
         assert_eq!(rx.try_recv().unwrap(), Command::Pause);
         assert_eq!(rx.try_recv().unwrap(), Command::Resume);
         assert_eq!(rx.try_recv().unwrap(), Command::Stop);
+        assert_eq!(rx.try_recv().unwrap(), Command::Start(7));
+        assert_eq!(rx.try_recv().unwrap(), Command::Log);
         assert_eq!(rx.try_recv().unwrap(), Command::Quit);
         assert!(rx.try_recv().is_err());
     }

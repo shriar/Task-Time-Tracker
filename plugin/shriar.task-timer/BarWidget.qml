@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -10,7 +11,8 @@ BarWidget {
   moduleName: "shriar.task-timer"
 
   // Published by the Rust app in state.json whenever a timer starts, pauses,
-  // resumes, stops, or the active task is renamed.
+  // resumes, stops, or the active task is renamed. While idle it also carries
+  // `idleSince` and the active projects to offer in the reminder popup.
   property bool timerRunning: false
   property bool timerPaused: false
   property string taskName: ""
@@ -18,6 +20,22 @@ BarWidget {
   property int baseElapsed: 0
   property int nowSecs: Math.floor(Date.now() / 1000)
   property bool popupOpen: false
+
+  // Record-time reminder: after `reminderDelaySecs` with no timer running, a
+  // small popup opens from the bar listing active projects to start (or to
+  // log time). It opens once per idle stretch and never takes keyboard focus.
+  readonly property int reminderDelaySecs: 300
+  property double idleSince: -1
+  property var projects: []
+  // The idleSince value this widget already handled (prompted or skipped).
+  property double promptedFor: -1
+  // True while the reminder is active: it stays on screen (reclaiming the bar
+  // popout after another widget's popup closes) until a timer starts or the
+  // user closes it.
+  property bool reminderOpen: false
+  // True while the reminder is hidden only because another popout took over.
+  property bool reminderSwitched: false
+  property bool loadedOnce: false
 
   readonly property string displayTask: root.taskName.length > 0
     ? root.taskName
@@ -46,7 +64,21 @@ BarWidget {
   }
 
   function close() {
+    root.reminderOpen = false
+    root.reminderSwitched = false
     root.popupOpen = false
+  }
+
+  // The bar asks the current popout to step aside when another widget opens
+  // its popup. The reminder isn't dismissed by that: it only hides and comes
+  // back once the bar has no other popout open.
+  function closeForPopoutSwitch() {
+    if (root.reminderOpen && root.timerRunning === false) {
+      root.popupOpen = false
+      root.reminderSwitched = true
+    } else {
+      root.close()
+    }
   }
 
   function formatElapsed(total) {
@@ -74,6 +106,12 @@ BarWidget {
       root.startedAt = typeof parsed.startedAt === "number" ? parsed.startedAt : 0
       root.timerRunning = true
       root.nowSecs = Math.floor(Date.now() / 1000)
+      // A timer is now active: the idle stretch is over, so a reminder closes
+      // and the next idle stretch gets its own reminder.
+      root.idleSince = -1
+      root.projects = []
+      root.promptedFor = -1
+      if (root.reminderOpen) root.close()
     } else {
       var wasActive = root.timerRunning
       root.timerRunning = false
@@ -81,8 +119,42 @@ BarWidget {
       root.taskName = ""
       root.baseElapsed = 0
       root.startedAt = 0
-      if (wasActive) root.popupOpen = false
+      if (wasActive) root.close()
+      var since = parsed && typeof parsed.idleSince === "number" ? parsed.idleSince : -1
+      var list = parsed && Array.isArray(parsed.projects) ? parsed.projects : []
+      if (since !== root.idleSince) root.promptedFor = -1
+      root.idleSince = since
+      root.projects = list
+      if (since <= 0 || list.length === 0) {
+        if (root.reminderOpen) root.close()
+      } else if (!root.loadedOnce
+          && Math.floor(Date.now() / 1000) - since >= root.reminderDelaySecs) {
+        // The shell reloaded while already idle: don't pop up for a stretch
+        // that began before this widget instance existed.
+        root.promptedFor = since
+      }
+      root.maybeOpenReminder()
     }
+    root.loadedOnce = true
+  }
+
+  function maybeOpenReminder() {
+    if (root.timerRunning || root.popupOpen) return
+    if (root.reminderOpen && root.reminderSwitched) {
+      // Hidden only because another popout was open; take the popout back
+      // once the bar is free again.
+      if (root.bar && root.bar.activePopout) return
+      root.reminderSwitched = false
+      root.popupOpen = true
+      return
+    }
+    if (root.idleSince <= 0 || root.projects.length === 0) return
+    if (root.promptedFor === root.idleSince) return
+    if (Math.floor(Date.now() / 1000) - root.idleSince < root.reminderDelaySecs) return
+    root.promptedFor = root.idleSince
+    root.reminderOpen = true
+    root.reminderSwitched = false
+    root.popupOpen = true
   }
 
   function clearState() {
@@ -91,7 +163,10 @@ BarWidget {
     root.taskName = ""
     root.baseElapsed = 0
     root.startedAt = 0
-    root.popupOpen = false
+    root.idleSince = -1
+    root.projects = []
+    root.promptedFor = -1
+    root.close()
   }
 
   FileView {
@@ -118,13 +193,17 @@ BarWidget {
   // The app creates state.json on its first timer event, which can be long
   // after the shell started. FileView cannot watch a missing file into
   // existence, so retry while idle; once a timer is active the file watcher
-  // handles pause/resume/stop updates.
+  // handles pause/resume/stop updates. The same tick opens the idle reminder
+  // once five minutes have passed.
   Timer {
     interval: 2000
     repeat: true
     running: !root.timerRunning
     triggeredOnStart: true
-    onTriggered: stateFile.reload()
+    onTriggered: {
+      stateFile.reload()
+      root.maybeOpenReminder()
+    }
   }
 
   WidgetButton {
@@ -146,6 +225,7 @@ BarWidget {
         return
       }
       if (root.timerRunning) root.popupOpen = !root.popupOpen
+      else if (root.reminderOpen || root.popupOpen) root.close()
       else root.bar.run("task-time-tracker open")
     }
   }
@@ -156,11 +236,16 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(280))
-    contentHeight: popup.fittedContentHeight(content.implicitHeight)
+    // The reminder is passive: it must not take keyboard focus from whatever
+    // the user is typing in, so only the timer popup grabs input.
+    triggerMode: root.timerRunning ? "click" : "hover"
+    contentWidth: popup.fittedContentWidth(Style.space(root.timerRunning ? 280 : 300))
+    contentHeight: popup.fittedContentHeight(
+      root.timerRunning ? runningContent.implicitHeight : reminderContent.implicitHeight)
 
     Column {
-      id: content
+      id: runningContent
+      visible: root.timerRunning
       width: parent.width
       spacing: Style.space(8)
 
@@ -240,6 +325,147 @@ BarWidget {
         bordered: false
         onClicked: {
           if (root.bar) root.bar.run("task-time-tracker open")
+          root.close()
+        }
+      }
+    }
+
+    Column {
+      id: reminderContent
+      visible: !root.timerRunning
+      width: parent.width
+      spacing: Style.space(8)
+
+      Item {
+        width: parent.width
+        height: Style.space(24)
+
+        Text {
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: strings.t("reminder.title")
+          color: root.popupText
+          font.family: Style.font.family
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+        }
+
+        Button {
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          width: Style.space(24)
+          height: Style.space(24)
+          text: "×"
+          tooltipText: strings.t("action.close")
+          foreground: root.popupText
+          accent: Commons.Color.accent
+          horizontalPadding: 0
+          verticalPadding: 0
+          onClicked: root.close()
+        }
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        text: strings.t("reminder.hint").arg(Math.round(root.reminderDelaySecs / 60))
+        color: root.popupText
+        opacity: 0.7
+        wrapMode: Text.WordWrap
+        width: parent.width
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      Flickable {
+        id: projectList
+        width: parent.width
+        height: Math.min(projectColumn.implicitHeight,
+          Style.space(32) * 6 + Style.space(4) * 5)
+        contentWidth: width
+        contentHeight: projectColumn.implicitHeight
+        clip: true
+        interactive: contentHeight > height
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+
+        ScrollBar.vertical: ScrollBar {
+          id: projectScroll
+          policy: ScrollBar.AsNeeded
+        }
+
+        WheelScroll {
+          flickable: projectList
+          stepHeight: Style.space(32) + Style.space(4)
+        }
+
+        Column {
+          id: projectColumn
+          width: projectList.width - (projectList.interactive
+            ? projectScroll.width + Style.space(4) : 0)
+          spacing: Style.space(4)
+
+          Repeater {
+            model: root.projects
+            delegate: Item {
+              id: projectRow
+              width: projectColumn.width
+              height: Style.space(32)
+
+              Button {
+                anchors.fill: parent
+                bordered: true
+                leftAlign: true
+                text: ""
+                foreground: root.popupText
+                accent: Commons.Color.accent
+                onClicked: {
+                  if (root.bar) root.bar.run("task-time-tracker start " + modelData.id)
+                  root.close()
+                }
+              }
+
+              Item {
+                id: rowInner
+                x: Style.space(10) + (modelData.sub === true ? Style.space(14) : 0)
+                anchors.verticalCenter: parent.verticalCenter
+                width: projectRow.width - x - Style.space(10)
+                height: Style.space(16)
+
+                Rectangle {
+                  width: 4
+                  height: parent.height
+                  radius: 2
+                  color: modelData.color ? modelData.color : Commons.Color.accent
+                }
+
+                Text {
+                  textFormat: Text.PlainText
+                  text: (modelData.sub === true ? "└ " : "") + modelData.name
+                  color: root.popupText
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  elide: Text.ElideRight
+                  anchors.left: parent.left
+                  anchors.leftMargin: 4 + Style.space(8)
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                }
+              }
+            }
+          }
+        }
+      }
+
+      Button {
+        width: parent.width
+        text: strings.t("action.log")
+        iconText: "󰃰"
+        foreground: root.popupText
+        accent: Commons.Color.accent
+        bordered: true
+        onClicked: {
+          if (root.bar) root.bar.run("task-time-tracker log")
           root.close()
         }
       }

@@ -15,7 +15,21 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
+
+/// One project or subtask the bar's record-time reminder can start.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BarProject {
+    pub id: u64,
+    pub name: String,
+    /// True when this is a subtask of the project above it.
+    #[serde(default)]
+    pub sub: bool,
+    /// Accent colour for the row's dot, as `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +50,14 @@ pub struct BarState {
     /// Time already elapsed at `started_at` (or frozen while paused).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_secs: Option<i64>,
+    /// When the current timer-less stretch began; lets the widget pop up a
+    /// reminder after five idle minutes. Absent while a timer is active or
+    /// when the app isn't running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_since: Option<i64>,
+    /// Active projects and subtasks to offer in that reminder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<BarProject>,
 }
 
 impl BarState {
@@ -48,6 +70,22 @@ impl BarState {
             task_id: None,
             started_at: None,
             elapsed_secs: None,
+            idle_since: None,
+            projects: Vec::new(),
+        }
+    }
+
+    pub fn idle_with_projects(idle_since: i64, projects: Vec<BarProject>) -> Self {
+        Self {
+            schema: SCHEMA,
+            running: false,
+            paused: false,
+            task: None,
+            task_id: None,
+            started_at: None,
+            elapsed_secs: None,
+            idle_since: Some(idle_since),
+            projects,
         }
     }
 
@@ -65,6 +103,8 @@ impl BarState {
             task_id: Some(task_id),
             started_at: Some(started_at),
             elapsed_secs: Some(elapsed_secs.max(0)),
+            idle_since: None,
+            projects: Vec::new(),
         }
     }
 
@@ -77,6 +117,8 @@ impl BarState {
             task_id: Some(task_id),
             started_at: None,
             elapsed_secs: Some(elapsed_secs.max(0)),
+            idle_since: None,
+            projects: Vec::new(),
         }
     }
 }
@@ -153,6 +195,30 @@ mod tests {
         assert_eq!(back, paused);
         assert!(text.contains("\"paused\":true"));
         assert!(text.contains("\"elapsedSecs\":42"));
+        assert!(text.contains("\"idleSince\":null") || !text.contains("idleSince"));
+        // The idle reminder carries the projects to start, with colours.
+        let reminder = BarState::idle_with_projects(
+            1_700_000_100,
+            vec![BarProject {
+                id: 7,
+                name: "Write docs".into(),
+                sub: false,
+                color: Some("#7aa2f7".into()),
+            }],
+        );
+        let text = serde_json::to_string(&reminder).unwrap();
+        assert!(text.contains("\"idleSince\":1700000100"));
+        assert!(text.contains("\"projects\":[{"));
+        assert!(text.contains("\"color\":\"#7aa2f7\""));
+        let back: BarState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, reminder);
+        // Schema 2 files (before the reminder) still parse.
+        let old: BarState = serde_json::from_str(
+            r#"{"schema":2,"running":false,"paused":false,"task":"A","elapsedSecs":5}"#,
+        )
+        .unwrap();
+        assert!(old.idle_since.is_none());
+        assert!(old.projects.is_empty());
         // A second write replaces the file and leaves no stale temp files.
         let idle = BarState::idle();
         write_atomic(&path, &serde_json::to_string(&idle).unwrap()).unwrap();

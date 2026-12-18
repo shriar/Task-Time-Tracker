@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "id": "shriar.task-timer",
   "name": "Task Timer",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "author": "shriar",
-  "description": "Shows the Task Time Tracker timer in the bar; click for Pause/Resume and Stop",
+  "description": "Shows the Task Time Tracker timer in the bar; click for Pause/Resume and Stop, and get a reminder to record time when idle",
   "kinds": [
     "bar-widget"
   ],
@@ -13,7 +13,7 @@
   },
   "barWidget": {
     "displayName": "Task Timer",
-    "description": "Shows the Task Time Tracker timer in the bar; click for Pause/Resume and Stop",
+    "description": "Shows the Task Time Tracker timer in the bar; click for Pause/Resume and Stop, and get a reminder to record time when idle",
     "category": "Tools",
     "allowMultiple": false,
     "defaultSection": "right"

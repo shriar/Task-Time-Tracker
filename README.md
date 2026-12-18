@@ -37,6 +37,11 @@ small platform differences.
   **Stop**, and **Open tracker**; clicking while idle opens the tracker;
   **right-click** stops the timer. No separate mini-timer window is used on
   Omarchy.
+- **Record-time reminder**: after five minutes with no timer running, the bar
+  timer opens a small **Record time** popup listing your active projects and
+  subtasks. Click one to start its timer, **Log time…** to fill in a manual
+  entry, or **×** to close it. The reminder is passive (never takes keyboard
+  focus) and stays on screen until a timer starts or you close it.
 
   ![Timer in the Omarchy top bar](screenshot/bar.png)
 - **Follows the desktop theme live**: colors come from
@@ -66,6 +71,8 @@ task-time-tracker               # open/show the window
 task-time-tracker pause         # pause the running timer
 task-time-tracker resume        # resume a paused timer
 task-time-tracker stop          # stop the active timer (also right-click on the bar timer)
+task-time-tracker log           # open the Log tab with the Add entry dialog
+task-time-tracker start <id>    # start a timer for a project id (used by the bar reminder)
 task-time-tracker quit          # quit the app (stops its timer)
 task-time-tracker status        # text summary (running / paused / idle)
 task-time-tracker status --json # machine-readable summary

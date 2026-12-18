@@ -97,6 +97,10 @@ pub struct TrackerApp {
     pub theme_rx: Option<std::sync::mpsc::Receiver<Palette>>,
     #[cfg(target_os = "linux")]
     pub state_path: PathBuf,
+    /// When the current timer-less stretch started; `None` while a timer is
+    /// active. Drives the bar's record-time reminder.
+    #[cfg(target_os = "linux")]
+    pub idle_since: Option<i64>,
 }
 
 impl TrackerApp {
@@ -162,7 +166,28 @@ impl TrackerApp {
             theme_rx: theme::watch(cc.egui_ctx.clone()),
             #[cfg(target_os = "linux")]
             state_path: state::state_path(),
+            #[cfg(target_os = "linux")]
+            idle_since: None,
         };
+        #[cfg(target_os = "linux")]
+        let mut app = app;
+        // When the bar reminder starts the app (no instance was running), it
+        // passes the action through this variable.
+        #[cfg(target_os = "linux")]
+        if let Ok(spec) = std::env::var("TASK_TIME_TRACKER_AUTOSTART") {
+            if let Some(id) = spec
+                .strip_prefix("start:")
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                if app.db.tasks.iter().any(|t| t.id == id && !t.archived) {
+                    app.start(id);
+                }
+            } else if spec == "log" {
+                app.tab = Tab::Log;
+                app.history_date = today();
+                app.open_add_entry(today());
+            }
+        }
         #[cfg(target_os = "linux")]
         app.sync_bar_state();
         app
@@ -175,18 +200,21 @@ impl TrackerApp {
             || self.entry_delete.is_some()
     }
 
-    fn persist(&self) {
+    fn persist(&mut self) {
         self.db.save(&self.data_path);
         #[cfg(target_os = "linux")]
         self.sync_bar_state();
     }
 
-    /// Publish the active (running or paused) timer for the Omarchy bar widget.
+    /// Publish the bar state: the active timer, or an idle state carrying the
+    /// projects the widget can offer once the idle stretch gets long.
     #[cfg(target_os = "linux")]
-    fn sync_bar_state(&self) {
+    fn sync_bar_state(&mut self) {
         let now = now_ts();
-        let state = match self.db.entries.iter().find(|e| e.is_active()) {
+        let active = self.db.entries.iter().find(|e| e.is_active()).cloned();
+        let state = match active {
             Some(entry) => {
+                self.idle_since = None;
                 let name = self.task_name(entry.task_id);
                 if entry.is_paused() {
                     state::BarState::paused(name, entry.task_id, entry.duration_secs(now))
@@ -199,11 +227,46 @@ impl TrackerApp {
                     )
                 }
             }
-            None => state::BarState::idle(),
+            None => {
+                let since = *self.idle_since.get_or_insert(now);
+                state::BarState::idle_with_projects(since, self.bar_projects())
+            }
         };
         if let Err(err) = state::write_state_to(&self.state_path, &state) {
             eprintln!("task-time-tracker: could not write bar state: {err}");
         }
+    }
+
+    /// Active projects and their subtasks, in Track order, with palette colors.
+    #[cfg(target_os = "linux")]
+    fn bar_projects(&self) -> Vec<state::BarProject> {
+        fn hex(c: egui::Color32) -> String {
+            format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+        }
+        let mut out = Vec::new();
+        for task in self.active_projects() {
+            if out.len() >= 24 {
+                break;
+            }
+            out.push(state::BarProject {
+                id: task.id,
+                name: task.name,
+                sub: false,
+                color: Some(hex(self.palette.task_color(task.id))),
+            });
+            for subtask in self.subtasks(task.id) {
+                if out.len() >= 24 {
+                    break;
+                }
+                out.push(state::BarProject {
+                    id: subtask.id,
+                    name: subtask.name,
+                    sub: true,
+                    color: Some(hex(self.palette.task_color(subtask.id))),
+                });
+            }
+        }
+        out
     }
 
     fn set_window_visible(&mut self, ctx: &egui::Context, visible: bool) {
@@ -1422,6 +1485,18 @@ impl eframe::App for TrackerApp {
                         self.resume_running();
                     }
                     ipc::Command::Stop => self.stop_running(),
+                    ipc::Command::Start(task_id) => {
+                        let valid = self.db.tasks.iter().any(|t| t.id == task_id && !t.archived);
+                        if valid {
+                            self.start(task_id);
+                        }
+                    }
+                    ipc::Command::Log => {
+                        self.tab = Tab::Log;
+                        self.history_date = today();
+                        self.open_add_entry(today());
+                        self.set_window_visible(ctx, true);
+                    }
                     ipc::Command::Quit => {
                         self.allow_close = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1601,7 +1676,12 @@ impl eframe::App for TrackerApp {
         }
         self.persist();
         #[cfg(target_os = "linux")]
-        ipc::cleanup();
+        {
+            // With the app gone the bar can't start timers any more, so leave
+            // a plain idle state instead of a record-time reminder.
+            let _ = state::write_state_to(&self.state_path, &state::BarState::idle());
+            ipc::cleanup();
+        }
     }
 }
 
@@ -1763,6 +1843,8 @@ mod tests {
             theme_rx: None,
             #[cfg(target_os = "linux")]
             state_path: dir.join("state/state.json"),
+            #[cfg(target_os = "linux")]
+            idle_since: None,
         };
         (app, dir)
     }
@@ -1855,6 +1937,49 @@ mod tests {
         app.start(a);
         app.rename_task(a, "Alpha renamed");
         assert_eq!(bar_state(&app).task.as_deref(), Some("Alpha renamed"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn idle_state_publishes_reminder_projects() {
+        let (mut app, dir) = test_app("idle-reminder");
+        app.add_task("Alpha", None);
+        let pid = app.db.tasks[0].id;
+        app.add_task("Sub", Some(pid));
+        app.add_task("Beta", None);
+        app.add_task("Old", None);
+        let old = app.db.tasks[3].id;
+        app.set_archived(old, true);
+
+        app.sync_bar_state();
+        let st = bar_state(&app);
+        assert!(!st.running);
+        assert!(st.paused == false);
+        let first = st.idle_since.expect("idle start is published");
+        let ids: Vec<u64> = st.projects.iter().map(|p| p.id).collect();
+        assert!(ids.contains(&pid));
+        assert!(!ids.contains(&old));
+        let parent = st.projects.iter().find(|p| p.id == pid).unwrap();
+        assert!(!parent.sub);
+        assert!(parent.color.as_deref().is_some_and(|c| c.starts_with('#')));
+        assert!(st.projects.iter().any(|p| p.sub && p.name == "Sub"));
+
+        // Re-syncing during the same idle stretch keeps its start time.
+        app.sync_bar_state();
+        assert_eq!(bar_state(&app).idle_since, Some(first));
+
+        // Starting a timer clears the idle fields; stopping begins a new one.
+        app.start(pid);
+        let st = bar_state(&app);
+        assert!(st.running);
+        assert!(st.idle_since.is_none());
+        assert!(st.projects.is_empty());
+        app.stop_running();
+        let st = bar_state(&app);
+        assert!(!st.running);
+        assert!(st.idle_since.is_some());
+        assert!(st.projects.iter().any(|p| p.id == pid));
         let _ = std::fs::remove_dir_all(dir);
     }
 

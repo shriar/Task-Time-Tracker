@@ -64,6 +64,19 @@ fn handle_cli() -> bool {
             stop_timer();
             true
         }
+        Some("log") => {
+            log_entry();
+            true
+        }
+        Some("start") => {
+            let Some(id) = args.get(1).and_then(|a| a.parse::<u64>().ok()) else {
+                eprintln!("task-time-tracker: start needs a project id\n");
+                print_help();
+                std::process::exit(2);
+            };
+            start_timer(id);
+            true
+        }
         Some("quit") => {
             let _ = ipc::send("quit");
             true
@@ -91,6 +104,8 @@ Usage:
   task-time-tracker pause        Pause the running timer
   task-time-tracker resume       Resume a paused timer
   task-time-tracker stop         Stop the running or paused timer
+  task-time-tracker start <id>   Start a timer for a project (bar reminder)
+  task-time-tracker log          Open the Log tab with the Add entry dialog
   task-time-tracker quit         Quit the running app (stops its timer)
   task-time-tracker status [--json]
                                  Print the running timer and today's total
@@ -106,8 +121,43 @@ Shortcuts in the window:
 
 The running timer is shown in the Omarchy bar (widget: shriar.task-timer).
 Click the bar timer for Pause/Resume, Stop and Open; closing the window hides
-the app while an active timer keeps counting (or stays paused)."
+the app while an active timer keeps counting (or stays paused). After five
+minutes with no timer the bar offers a small reminder to start a project or
+log time."
     );
+}
+
+/// Start a timer from the bar reminder, launching the app if it isn't open.
+#[cfg(target_os = "linux")]
+fn start_timer(id: u64) {
+    if ipc::send(&format!("start {id}")).is_ok() {
+        return;
+    }
+    spawn_with_autostart(&format!("start:{id}"));
+}
+
+/// Open the tracker with the Add entry dialog, launching it if needed.
+#[cfg(target_os = "linux")]
+fn log_entry() {
+    if ipc::send("log").is_ok() {
+        return;
+    }
+    spawn_with_autostart("log");
+}
+
+/// Launch this executable detached with an initial action for `TrackerApp::new`.
+#[cfg(target_os = "linux")]
+fn spawn_with_autostart(spec: &str) {
+    use std::process::{Command, Stdio};
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let _ = Command::new(exe)
+        .env("TASK_TIME_TRACKER_AUTOSTART", spec)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 #[cfg(target_os = "linux")]

@@ -8,5 +8,9 @@
   "action.pause": "Pause",
   "action.resume": "Resume",
   "action.stop": "Stop",
-  "action.open": "Open tracker"
+  "action.open": "Open tracker",
+  "action.log": "Log time…",
+  "action.close": "Close",
+  "reminder.title": "Record time",
+  "reminder.hint": "No timer for %1 minutes. Pick a project to start:"
 }

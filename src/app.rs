@@ -1525,7 +1525,7 @@ impl eframe::App for TrackerApp {
                 });
             });
 
-        // Footer: useful totals and window actions.
+        // Footer: window actions, plus today's totals on Stats.
         egui::Panel::bottom("status")
             .frame(
                 egui::Frame::NONE
@@ -1538,24 +1538,28 @@ impl eframe::App for TrackerApp {
                     }),
             )
             .show(ui, |ui| {
-                let streak = self.streak(now);
-                let streak_text = if streak == 1 {
-                    "1 day".to_owned()
-                } else {
-                    format!("{streak} days")
-                };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    footer_metric(
-                        ui,
-                        &palette,
-                        "Today",
-                        &format_hm(self.day_total(today(), now)),
-                    );
-                    footer_dot(ui, &palette);
-                    footer_metric(ui, &palette, "This week", &format_hm(self.week_total(now)));
-                    footer_dot(ui, &palette);
-                    footer_metric(ui, &palette, "Streak", &streak_text);
+                    // These totals belong to Stats only; other tabs keep the
+                    // footer for window actions.
+                    if self.tab == Tab::Stats {
+                        let streak = self.streak(now);
+                        let streak_text = if streak == 1 {
+                            "1 day".to_owned()
+                        } else {
+                            format!("{streak} days")
+                        };
+                        footer_metric(
+                            ui,
+                            &palette,
+                            "Today",
+                            &format_hm(self.day_total(today(), now)),
+                        );
+                        footer_dot(ui, &palette);
+                        footer_metric(ui, &palette, "This week", &format_hm(self.week_total(now)));
+                        footer_dot(ui, &palette);
+                        footer_metric(ui, &palette, "Streak", &streak_text);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         if danger_button(ui, &palette, "Quit", 0.0, 26.0)

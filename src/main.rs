@@ -79,12 +79,25 @@ fn handle_cli() -> bool {
             true
         }
         Some("pomodoro") => {
-            let Some(id) = args.get(1).and_then(|a| a.parse::<u64>().ok()) else {
-                eprintln!("task-time-tracker: pomodoro needs a project id\n");
+            let id = args.get(1).and_then(|a| a.parse::<u64>().ok());
+            let mins = match args.get(2) {
+                Some(m) => m.parse::<u32>().ok(),
+                None => Some(crate::pomodoro::DEFAULT_MINS),
+            };
+            let (Some(id), Some(mins)) = (id, mins) else {
+                eprintln!("task-time-tracker: usage: task-time-tracker pomodoro <id> [minutes]\n");
                 print_help();
                 std::process::exit(2);
             };
-            pomodoro_timer(id);
+            if !(crate::pomodoro::MIN_MINS..=crate::pomodoro::MAX_MINS).contains(&mins) {
+                eprintln!(
+                    "task-time-tracker: pomodoro minutes must be {} to {}\n",
+                    crate::pomodoro::MIN_MINS,
+                    crate::pomodoro::MAX_MINS
+                );
+                std::process::exit(2);
+            }
+            pomodoro_timer(id, mins);
             true
         }
         Some("quit") => {
@@ -114,8 +127,8 @@ Usage:
   task-time-tracker pause        Pause the running timer
   task-time-tracker resume       Resume a paused timer
   task-time-tracker stop         Stop the running or paused timer
-  task-time-tracker pomodoro <id>
-                                 Start a 25 minute pomodoro on a project
+  task-time-tracker pomodoro <id> [minutes]
+                                 Start a pomodoro (default 25 minutes) on a project
   task-time-tracker start <id>   Start a timer for a project (bar reminder)
   task-time-tracker log          Open the Log tab with the Add entry dialog
   task-time-tracker quit         Quit the running app (stops its timer)
@@ -148,13 +161,13 @@ fn start_timer(id: u64) {
     spawn_with_autostart(&format!("start:{id}"));
 }
 
-/// Start a 25 minute pomodoro on a project, launching the app if needed.
+/// Start a pomodoro on a project, launching the app if needed.
 #[cfg(target_os = "linux")]
-fn pomodoro_timer(id: u64) {
-    if ipc::send(&format!("pomodoro {id}")).is_ok_and(|reply| reply == "ok") {
+fn pomodoro_timer(id: u64, mins: u32) {
+    if ipc::send(&format!("pomodoro {id} {mins}")).is_ok_and(|reply| reply == "ok") {
         return;
     }
-    spawn_with_autostart(&format!("pomodoro:{id}"));
+    spawn_with_autostart(&format!("pomodoro:{id}:{mins}"));
 }
 
 /// Open the tracker with the Add entry dialog, launching it if needed.

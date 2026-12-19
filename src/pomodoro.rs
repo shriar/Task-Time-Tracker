@@ -1,8 +1,12 @@
 //! Pomodoro focus sessions: a fixed-length focus block that records time for
 //! one project, followed by a short untracked break.
 
-/// Classic pomodoro lengths.
-pub const FOCUS_SECS: i64 = 25 * 60;
+/// Length limits and defaults for a pomodoro focus block, in minutes.
+pub const DEFAULT_MINS: u32 = 25;
+pub const MIN_MINS: u32 = 1;
+pub const MAX_MINS: u32 = 180;
+
+/// The break after a focus block is fixed at five minutes.
 pub const BREAK_SECS: i64 = 5 * 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,14 +36,14 @@ pub enum PomodoroEvent {
 }
 
 impl Pomodoro {
-    /// A fresh focus block starting at `now` for `task_id`.
-    pub fn focus(task_id: u64, now: i64) -> Self {
+    /// A fresh focus block of `focus_secs` seconds starting at `now`.
+    pub fn focus(task_id: u64, now: i64, focus_secs: i64) -> Self {
         Self {
             task_id,
             phase: PomodoroPhase::Focus,
-            ends_at: now + FOCUS_SECS,
+            ends_at: now + focus_secs,
             paused_left: None,
-            total_secs: FOCUS_SECS,
+            total_secs: focus_secs,
         }
     }
 
@@ -59,14 +63,19 @@ mod tests {
 
     #[test]
     fn counts_down_and_pauses() {
-        let mut p = Pomodoro::focus(7, 1_000);
+        let focus = i64::from(DEFAULT_MINS) * 60;
+        let mut p = Pomodoro::focus(7, 1_000, focus);
         assert_eq!(p.phase, PomodoroPhase::Focus);
-        assert_eq!(p.total_secs, FOCUS_SECS);
-        assert_eq!(p.remaining(1_000), FOCUS_SECS);
-        assert_eq!(p.remaining(1_100), FOCUS_SECS - 100);
-        assert_eq!(p.remaining(1_000 + FOCUS_SECS + 50), 0);
+        assert_eq!(p.total_secs, focus);
+        assert_eq!(p.remaining(1_000), focus);
+        assert_eq!(p.remaining(1_100), focus - 100);
+        assert_eq!(p.remaining(1_000 + focus + 50), 0);
         p.paused_left = Some(42);
         assert!(p.is_paused());
         assert_eq!(p.remaining(9_999_999), 42);
+        // Custom lengths are honoured.
+        let short = Pomodoro::focus(8, 500, 10 * 60);
+        assert_eq!(short.remaining(500), 600);
+        assert_eq!(short.total_secs, 600);
     }
 }

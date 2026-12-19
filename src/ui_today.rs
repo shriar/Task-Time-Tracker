@@ -570,7 +570,7 @@ fn row(
                         ui,
                         p,
                         "󱎫",
-                        "Start pomodoro (25 min)",
+                        "Start pomodoro…",
                         cols.action_w,
                         cols.row_h,
                         Kind::AccentGhost,
@@ -586,7 +586,7 @@ fn row(
     match clicked {
         Some(RowAction::Complete) => app.complete_task(info.id),
         Some(RowAction::Start) => app.start(info.id),
-        Some(RowAction::Pomodoro) => app.start_pomodoro(info.id),
+        Some(RowAction::Pomodoro) => app.open_pomodoro_prompt(info.id),
         Some(RowAction::Pause) => {
             app.pause_running();
         }

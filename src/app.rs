@@ -5,7 +5,9 @@ use chrono::NaiveDate;
 use eframe::egui::{self, RichText};
 
 use crate::model::*;
-use crate::pomodoro::{BREAK_SECS, Pomodoro, PomodoroEvent, PomodoroPhase};
+use crate::pomodoro::{
+    BREAK_SECS, DEFAULT_MINS, MAX_MINS, MIN_MINS, Pomodoro, PomodoroEvent, PomodoroPhase,
+};
 use crate::store::*;
 use crate::theme::{self, Palette};
 #[cfg(windows)]
@@ -44,7 +46,7 @@ pub enum TaskSort {
 
 use crate::ui_kit::{
     self, CONTENT_MARGIN_X, CONTROL_HEIGHT, Kind, button, danger_button, icon_action, nav_button,
-    primary_button,
+    primary_button, soft_button,
 };
 
 /// Inline modal editor for adding or editing one time-log entry.
@@ -63,6 +65,16 @@ pub struct EntryEditor {
     pub armed: bool,
 }
 
+/// Small modal asking how many minutes the next pomodoro should run.
+pub struct PomodoroPrompt {
+    pub task_id: u64,
+    pub minutes: String,
+    pub error: Option<String>,
+    /// False on the frame the dialog opens, so the Enter that activated the
+    /// stopwatch button doesn't submit the default straight away.
+    pub armed: bool,
+}
+
 pub struct TrackerApp {
     pub db: Db,
     pub data_path: PathBuf,
@@ -78,6 +90,9 @@ pub struct TrackerApp {
     pub entry_delete: Option<u64>,
     /// Running pomodoro focus block or its break, if any.
     pub pomodoro: Option<Pomodoro>,
+    pub pomodoro_prompt: Option<PomodoroPrompt>,
+    /// Minutes the user chose last time; the prompt starts pre-filled with it.
+    pub last_pomodoro_mins: u32,
     pub palette: Palette,
     /// True while the window is hidden (to the tray on Windows, or to the
     /// Omarchy bar) but the app keeps running so a timer keeps counting.
@@ -151,6 +166,8 @@ impl TrackerApp {
             log_editor: None,
             entry_delete: None,
             pomodoro: None,
+            pomodoro_prompt: None,
+            last_pomodoro_mins: DEFAULT_MINS,
             palette,
             window_hidden: false,
             allow_close: false,
@@ -179,12 +196,15 @@ impl TrackerApp {
         // passes the action through this variable.
         #[cfg(target_os = "linux")]
         if let Ok(spec) = std::env::var("TASK_TIME_TRACKER_AUTOSTART") {
-            if let Some(id) = spec
-                .strip_prefix("pomodoro:")
-                .and_then(|s| s.parse::<u64>().ok())
-            {
-                if app.db.tasks.iter().any(|t| t.id == id && !t.archived) {
-                    app.start_pomodoro(id);
+            if let Some(rest) = spec.strip_prefix("pomodoro:") {
+                let mut parts = rest.split(':');
+                let id = parts.next().and_then(|s| s.parse::<u64>().ok());
+                let mins = parts.next().and_then(|s| s.parse::<u32>().ok());
+                if let (Some(id), Some(mins)) = (id, mins)
+                    && (MIN_MINS..=MAX_MINS).contains(&mins)
+                    && app.db.tasks.iter().any(|t| t.id == id && !t.archived)
+                {
+                    app.start_pomodoro(id, i64::from(mins) * 60);
                 }
             } else if let Some(id) = spec
                 .strip_prefix("start:")
@@ -209,6 +229,7 @@ impl TrackerApp {
             || self.show_help
             || self.log_editor.is_some()
             || self.entry_delete.is_some()
+            || self.pomodoro_prompt.is_some()
     }
 
     fn persist(&mut self) {
@@ -387,6 +408,8 @@ impl TrackerApp {
                 self.log_editor = None;
             } else if self.entry_delete.is_some() {
                 self.entry_delete = None;
+            } else if self.pomodoro_prompt.is_some() {
+                self.pomodoro_prompt = None;
             } else if self.confirm_quit {
                 self.confirm_quit = false;
             } else if self.show_help {
@@ -404,6 +427,7 @@ impl TrackerApp {
         if ctx.egui_wants_keyboard_input()
             || self.log_editor.is_some()
             || self.entry_delete.is_some()
+            || self.pomodoro_prompt.is_some()
         {
             return;
         }
@@ -527,6 +551,154 @@ impl TrackerApp {
         }
         if self.entry_delete.is_some() {
             self.entry_delete_overlay(ctx);
+        }
+        if self.pomodoro_prompt.is_some() {
+            self.pomodoro_prompt_overlay(ctx);
+        }
+    }
+
+    /// Small modal asking how long the pomodoro should run before starting it.
+    fn pomodoro_prompt_overlay(&mut self, ctx: &egui::Context) {
+        let p = self.palette.clone();
+        let Some(mut prompt) = self.pomodoro_prompt.take() else {
+            return;
+        };
+        let task_name = self.task_name(prompt.task_id);
+        let mut start = false;
+        let mut cancel = false;
+        modal_scrim(ctx);
+        egui::Area::new(egui::Id::unique("pomodoro-prompt-dialog"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                modal_frame(&p).show(ui, |ui| {
+                    ui.set_width(410.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Start pomodoro")
+                                .size(18.0 * p.text_scale)
+                                .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new("Esc to close").size(p.small()).color(p.faint));
+                        });
+                    });
+                    ui.add_space(10.0);
+                    ui_kit::divider(ui, &p);
+                    ui.add_space(10.0);
+
+                    if let Some(err) = &prompt.error {
+                        egui::Frame::new()
+                            .fill(p.soft_red())
+                            .stroke(egui::Stroke::new(1.0, p.mix(p.card(), p.red, 0.45)))
+                            .corner_radius(egui::CornerRadius::same(8))
+                            .inner_margin(egui::Margin {
+                                left: 10,
+                                right: 10,
+                                top: 6,
+                                bottom: 6,
+                            })
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(err).size(p.small()).color(p.red));
+                            });
+                        ui.add_space(8.0);
+                    }
+
+                    ui.label(RichText::new("Project").size(p.small()).color(p.dim));
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(&task_name).strong());
+                    ui.add_space(10.0);
+
+                    ui.label(
+                        RichText::new("Pomodoro length")
+                            .size(p.small())
+                            .color(p.dim),
+                    );
+                    ui.add_space(3.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let field = ui.add_sized(
+                            [58.0, CONTROL_HEIGHT],
+                            egui::TextEdit::singleline(&mut prompt.minutes).hint_text("25"),
+                        );
+                        if field.changed() {
+                            // Minutes only: keep this a plain number field.
+                            prompt.minutes = prompt
+                                .minutes
+                                .chars()
+                                .filter(|c| c.is_ascii_digit())
+                                .take(3)
+                                .collect();
+                            prompt.error = None;
+                        }
+                        ui.label(RichText::new("minutes").size(p.small()).color(p.dim));
+                        ui.add_space(6.0);
+                        for preset in [15u32, 25, 45, 60] {
+                            let label = preset.to_string();
+                            let selected = prompt.minutes.trim() == label;
+                            let clicked = if selected {
+                                soft_button(ui, &p, &label, 0.0, CONTROL_HEIGHT).clicked()
+                            } else {
+                                button(ui, &p, &label, 0.0).clicked()
+                            };
+                            if clicked {
+                                prompt.minutes = label;
+                                prompt.error = None;
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    let preview = prompt
+                        .minutes
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|m| (MIN_MINS..=MAX_MINS).contains(m));
+                    match preview {
+                        Some(mins) => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} focus, then a {} minute break. Tracking starts right away.",
+                                    format_mmss(i64::from(mins) * 60),
+                                    (BREAK_SECS / 60).max(1)
+                                ))
+                                .size(p.small())
+                                .color(p.dim),
+                            );
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new(format!("Choose {MIN_MINS}–{MAX_MINS} minutes."))
+                                    .size(p.small())
+                                    .color(p.dim),
+                            );
+                        }
+                    }
+                    let enter = prompt.armed && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if enter {
+                        start = true;
+                    }
+
+                    ui.add_space(14.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if primary_button(ui, &p, "Start pomodoro", 0.0).clicked() {
+                            start = true;
+                        }
+                        if button(ui, &p, "Cancel", 0.0).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+        if start {
+            prompt.armed = true;
+            self.pomodoro_prompt = Some(prompt);
+            // On invalid minutes this leaves the prompt open with an error.
+            self.submit_pomodoro_prompt();
+        } else if !cancel {
+            prompt.armed = true;
+            self.pomodoro_prompt = Some(prompt);
         }
     }
 
@@ -900,10 +1072,13 @@ impl TrackerApp {
         self.persist();
     }
 
-    /// Start a 25-minute pomodoro focus block on `task_id`: it begins tracking
-    /// the task right away. Replaces any active timer or pomodoro.
-    pub fn start_pomodoro(&mut self, task_id: u64) {
+    /// Start a focus block on `task_id` lasting `focus_secs`: it begins
+    /// tracking the task right away. Replaces any active timer or pomodoro.
+    pub fn start_pomodoro(&mut self, task_id: u64, focus_secs: i64) {
         let now = now_ts();
+        let lo = i64::from(MIN_MINS) * 60;
+        let hi = i64::from(MAX_MINS) * 60;
+        let focus_secs = focus_secs.clamp(lo, hi);
         for e in self.db.entries.iter_mut().filter(|e| e.is_active()) {
             e.stop_at(now);
         }
@@ -916,8 +1091,47 @@ impl TrackerApp {
             paused_at: None,
             paused_secs: 0,
         });
-        self.pomodoro = Some(Pomodoro::focus(task_id, now));
+        self.pomodoro = Some(Pomodoro::focus(task_id, now, focus_secs));
+        self.last_pomodoro_mins = (focus_secs / 60) as u32;
         self.persist();
+    }
+
+    /// Open the "Start pomodoro" dialog for `task_id`, prefilled with the
+    /// length used last (25 minutes by default).
+    pub fn open_pomodoro_prompt(&mut self, task_id: u64) {
+        self.pomodoro_prompt = Some(PomodoroPrompt {
+            task_id,
+            minutes: self.last_pomodoro_mins.to_string(),
+            error: None,
+            armed: false,
+        });
+    }
+
+    /// Validate the open prompt's minutes and start the pomodoro. Keeps the
+    /// prompt open with an error when the value isn't a whole 1–180 minutes.
+    pub fn submit_pomodoro_prompt(&mut self) -> bool {
+        let parsed = self
+            .pomodoro_prompt
+            .as_ref()
+            .map(|p| (p.task_id, p.minutes.trim().parse::<u32>()));
+        let Some((task_id, parsed)) = parsed else {
+            return false;
+        };
+        match parsed {
+            Ok(mins) if (MIN_MINS..=MAX_MINS).contains(&mins) => {
+                self.pomodoro_prompt = None;
+                self.start_pomodoro(task_id, i64::from(mins) * 60);
+                true
+            }
+            _ => {
+                if let Some(prompt) = &mut self.pomodoro_prompt {
+                    prompt.error = Some(format!(
+                        "Enter a whole number of minutes from {MIN_MINS} to {MAX_MINS}."
+                    ));
+                }
+                false
+            }
+        }
     }
 
     /// Move the pomodoro clock up to `now`: closing the focus entry at the
@@ -1650,10 +1864,10 @@ impl eframe::App for TrackerApp {
                             self.start(task_id);
                         }
                     }
-                    ipc::Command::Pomodoro(task_id) => {
+                    ipc::Command::Pomodoro(task_id, mins) => {
                         let valid = self.db.tasks.iter().any(|t| t.id == task_id && !t.archived);
-                        if valid {
-                            self.start_pomodoro(task_id);
+                        if valid && (MIN_MINS..=MAX_MINS).contains(&mins) {
+                            self.start_pomodoro(task_id, i64::from(mins) * 60);
                         }
                     }
                     ipc::Command::Log => {
@@ -1902,29 +2116,34 @@ fn modal_frame(p: &Palette) -> egui::Frame {
 
 fn modal_scrim(ctx: &egui::Context) {
     let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::unique("modal-scrim"))
+    let area = egui::Area::new(egui::Id::unique("modal-scrim"))
         .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter()
-                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
-        });
+        .fixed_pos(screen.min);
+    // Mark the scrim's layer as modal so widgets behind it (including a row
+    // button that still holds keyboard focus) stop receiving input and Tab
+    // focus while a dialog is open.
+    ctx.memory_mut(|m| m.set_modal_layer(area.layer()));
+    area.show(ctx, |ui| {
+        let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+        ui.painter()
+            .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
+    });
 }
 
 fn modal_scrim_clickable(ctx: &egui::Context, clicked: &mut bool) {
     let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::unique("modal-scrim"))
+    let area = egui::Area::new(egui::Id::unique("modal-scrim"))
         .order(egui::Order::Foreground)
-        .fixed_pos(screen.min)
-        .show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter()
-                .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
-            if resp.clicked() {
-                *clicked = true;
-            }
-        });
+        .fixed_pos(screen.min);
+    ctx.memory_mut(|m| m.set_modal_layer(area.layer()));
+    area.show(ctx, |ui| {
+        let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+        ui.painter()
+            .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
+        if resp.clicked() {
+            *clicked = true;
+        }
+    });
 }
 
 fn short_name(name: &str, max_chars: usize) -> String {
@@ -2102,6 +2321,8 @@ mod tests {
             log_editor: None,
             entry_delete: None,
             pomodoro: None,
+            pomodoro_prompt: None,
+            last_pomodoro_mins: DEFAULT_MINS,
             palette: Palette::fallback(),
             window_hidden: false,
             allow_close: false,
@@ -2264,14 +2485,15 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn pomodoro_tracks_focus_then_break_and_clears() {
-        use crate::pomodoro::{BREAK_SECS, FOCUS_SECS};
+        use crate::pomodoro::BREAK_SECS;
         let (mut app, dir) = test_app("pomodoro");
         app.add_task("P", None);
         let pid = app.db.tasks[0].id;
-        app.start_pomodoro(pid);
+        let focus = 20 * 60;
+        app.start_pomodoro(pid, focus);
         let p = app.pomodoro.expect("pomodoro running");
         assert_eq!(p.phase, PomodoroPhase::Focus);
-        assert_eq!(p.total_secs, FOCUS_SECS);
+        assert_eq!(p.total_secs, focus);
         // The project is tracked right away.
         assert_eq!(app.running_task_id(), Some(pid));
         let st = bar_state(&app);
@@ -2290,7 +2512,7 @@ mod tests {
         assert_eq!(events, vec![PomodoroEvent::FocusFinished { task_id: pid }]);
         let entry = app.db.entries.last().unwrap();
         assert_eq!(entry.end, Some(p.ends_at));
-        assert_eq!(entry.duration_secs(p.ends_at), FOCUS_SECS);
+        assert_eq!(entry.duration_secs(p.ends_at), focus);
         let br = app.pomodoro.unwrap();
         assert_eq!(br.phase, PomodoroPhase::Break);
         assert_eq!(br.ends_at, p.ends_at + BREAK_SECS);
@@ -2314,19 +2536,19 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn pomodoro_pauses_resumes_and_cancels_with_timer() {
-        use crate::pomodoro::FOCUS_SECS;
         let (mut app, dir) = test_app("pomodoro-pause");
         app.add_task("P", None);
         let pid = app.db.tasks[0].id;
         app.add_task("Q", None);
         let qid = app.db.tasks[1].id;
+        let focus = 25 * 60;
 
-        app.start_pomodoro(pid);
+        app.start_pomodoro(pid, focus);
         assert!(app.pause_running());
         let paused = app.pomodoro.unwrap();
         assert!(paused.is_paused());
         let left = paused.paused_left.unwrap();
-        assert!(left > FOCUS_SECS - 10 && left <= FOCUS_SECS);
+        assert!(left > focus - 10 && left <= focus);
         let st = bar_state(&app);
         assert!(st.paused);
         let bp = st.pomodoro.unwrap();
@@ -2348,7 +2570,7 @@ mod tests {
         assert!(app.running_task_id().is_none());
 
         // Starting a plain timer cancels a break.
-        app.start_pomodoro(pid);
+        app.start_pomodoro(pid, focus);
         let ends = app.pomodoro.unwrap().ends_at;
         app.advance_pomodoro(ends);
         assert_eq!(app.pomodoro.unwrap().phase, PomodoroPhase::Break);
@@ -2357,9 +2579,47 @@ mod tests {
         assert_eq!(app.running_task_id(), Some(qid));
 
         // Archiving the task cancels its pomodoro too.
-        app.start_pomodoro(qid);
+        app.start_pomodoro(qid, focus);
         app.set_archived(qid, true);
         assert!(app.pomodoro.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pomodoro_prompt_validates_minutes_and_remembers_them() {
+        let (mut app, dir) = test_app("pomodoro-prompt");
+        app.add_task("P", None);
+        let pid = app.db.tasks[0].id;
+
+        app.open_pomodoro_prompt(pid);
+        let prompt = app.pomodoro_prompt.as_ref().unwrap();
+        assert_eq!(prompt.task_id, pid);
+        assert_eq!(prompt.minutes, "25");
+
+        for bad in ["", "abc", "0", "181", "10.5"] {
+            app.pomodoro_prompt.as_mut().unwrap().minutes = bad.to_owned();
+            assert!(!app.submit_pomodoro_prompt(), "{bad:?} must be rejected");
+            let prompt = app.pomodoro_prompt.as_ref().unwrap();
+            assert!(prompt.error.is_some());
+            assert!(app.pomodoro.is_none());
+            assert!(app.running_task_id().is_none());
+        }
+
+        // A valid custom length starts tracking with that countdown.
+        app.pomodoro_prompt.as_mut().unwrap().minutes = " 10 ".to_owned();
+        assert!(app.submit_pomodoro_prompt());
+        assert!(app.pomodoro_prompt.is_none());
+        let p = app.pomodoro.unwrap();
+        assert_eq!(p.total_secs, 10 * 60);
+        assert_eq!(app.running_task_id(), Some(pid));
+
+        // The next prompt is prefilled with the last used length.
+        app.stop_running();
+        app.open_pomodoro_prompt(pid);
+        assert_eq!(app.pomodoro_prompt.as_ref().unwrap().minutes, "10");
+        app.pomodoro_prompt.as_mut().unwrap().minutes = "180".to_owned();
+        assert!(app.submit_pomodoro_prompt());
+        assert_eq!(app.pomodoro.unwrap().total_secs, 180 * 60);
         let _ = std::fs::remove_dir_all(dir);
     }
 

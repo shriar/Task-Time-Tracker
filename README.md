@@ -16,12 +16,13 @@ small platform differences.
   mini timer, and the Omarchy bar timer popup
 - Pausing freezes the elapsed time without ending the session; resuming skips
   the paused interval so totals and charts only count tracked time
-- **Pomodoro** — start a 25 minute focus block on any project or subtask from
-  its stopwatch button (or `task-time-tracker pomodoro <id>`). The project is
-  tracked during focus; when the 25 minutes are up the entry closes at that
-  exact time and a 5 minute untracked break begins. The top bar shows the
-  focus countdown with Pause / Resume and Stop, then the break countdown with
-  Skip break; desktop notifications announce both transitions.
+- **Pomodoro** — click the stopwatch button on any project or subtask row to
+  pick the focus length (default 25 minutes, presets 15/25/45/60, any custom
+  1–180). The project is tracked during focus; when the countdown ends the
+  entry closes at that exact time and a 5 minute untracked break begins. The
+  top bar shows the focus countdown with Pause / Resume and Stop, then the
+  break countdown with Skip break; desktop notifications announce both
+  transitions. From the CLI: `task-time-tracker pomodoro <id> [minutes]`.
 - Live elapsed counter, per-project today + average, progress bars
 - **Track / Log / Stats / Projects** tabs, 7-day / 30-day charts, plus a
   time-by-project pie chart and project averages on Stats
@@ -81,7 +82,8 @@ task-time-tracker               # open/show the window
 task-time-tracker pause         # pause the running timer
 task-time-tracker resume        # resume a paused timer
 task-time-tracker stop          # stop the active timer (also right-click on the bar timer)
-task-time-tracker pomodoro <id> # start a 25 minute pomodoro on a project
+task-time-tracker pomodoro <id> [minutes]
+                                # start a pomodoro on a project (default 25 minutes)
 task-time-tracker log           # open the Log tab with the Add entry dialog
 task-time-tracker start <id>    # start a timer for a project id (used by the bar reminder)
 task-time-tracker quit          # quit the app (stops its timer)

@@ -153,6 +153,17 @@ pub fn format_hms(secs: i64) -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
 }
 
+/// 1497 -> "25:00", 3671 -> "1:01:11" (for pomodoro countdowns)
+pub fn format_mmss(secs: i64) -> String {
+    let s = secs.max(0);
+    let (h, m, sec) = (s / 3600, (s % 3600) / 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m:02}:{sec:02}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +177,9 @@ mod tests {
         assert_eq!(format_hm(5700), "1h 35m");
         assert_eq!(format_hms(3723), "01:02:03");
         assert_eq!(format_hms(0), "00:00:00");
+        assert_eq!(format_mmss(1500), "25:00");
+        assert_eq!(format_mmss(0), "00:00");
+        assert_eq!(format_mmss(3671), "1:01:11");
     }
 
     #[test]

@@ -6,6 +6,7 @@ mod hypr;
 #[cfg(target_os = "linux")]
 mod ipc;
 mod model;
+mod pomodoro;
 #[cfg(target_os = "linux")]
 mod state;
 mod store;
@@ -77,6 +78,15 @@ fn handle_cli() -> bool {
             start_timer(id);
             true
         }
+        Some("pomodoro") => {
+            let Some(id) = args.get(1).and_then(|a| a.parse::<u64>().ok()) else {
+                eprintln!("task-time-tracker: pomodoro needs a project id\n");
+                print_help();
+                std::process::exit(2);
+            };
+            pomodoro_timer(id);
+            true
+        }
         Some("quit") => {
             let _ = ipc::send("quit");
             true
@@ -104,6 +114,8 @@ Usage:
   task-time-tracker pause        Pause the running timer
   task-time-tracker resume       Resume a paused timer
   task-time-tracker stop         Stop the running or paused timer
+  task-time-tracker pomodoro <id>
+                                 Start a 25 minute pomodoro on a project
   task-time-tracker start <id>   Start a timer for a project (bar reminder)
   task-time-tracker log          Open the Log tab with the Add entry dialog
   task-time-tracker quit         Quit the running app (stops its timer)
@@ -134,6 +146,15 @@ fn start_timer(id: u64) {
         return;
     }
     spawn_with_autostart(&format!("start:{id}"));
+}
+
+/// Start a 25 minute pomodoro on a project, launching the app if needed.
+#[cfg(target_os = "linux")]
+fn pomodoro_timer(id: u64) {
+    if ipc::send(&format!("pomodoro {id}")).is_ok_and(|reply| reply == "ok") {
+        return;
+    }
+    spawn_with_autostart(&format!("pomodoro:{id}"));
 }
 
 /// Open the tracker with the Add entry dialog, launching it if needed.

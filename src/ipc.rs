@@ -25,6 +25,8 @@ pub enum Command {
     Stop,
     /// Start a timer for this task id (from the bar's record-time reminder).
     Start(u64),
+    /// Start a pomodoro focus block for this task id.
+    Pomodoro(u64),
     /// Show the window on the Log tab with the add-entry dialog open.
     Log,
     Quit,
@@ -93,15 +95,20 @@ fn accept_loop(listener: UnixListener, tx: Sender<Command>, ctx: egui::Context) 
 }
 
 fn dispatch(command: &str, tx: &Sender<Command>) -> &'static str {
-    if let Some(rest) = command.strip_prefix("start ") {
-        let Ok(id) = rest.trim().parse::<u64>() else {
-            return "bad";
-        };
-        return if tx.send(Command::Start(id)).is_ok() {
-            "ok"
-        } else {
-            "gone"
-        };
+    for (prefix, make) in [
+        ("start ", Command::Start as fn(u64) -> Command),
+        ("pomodoro ", Command::Pomodoro),
+    ] {
+        if let Some(rest) = command.strip_prefix(prefix) {
+            let Ok(id) = rest.trim().parse::<u64>() else {
+                return "bad";
+            };
+            return if tx.send(make(id)).is_ok() {
+                "ok"
+            } else {
+                "gone"
+            };
+        }
     }
     let parsed = match command {
         "show" | "open" => Command::Show,
@@ -110,7 +117,7 @@ fn dispatch(command: &str, tx: &Sender<Command>) -> &'static str {
         "stop" => Command::Stop,
         "log" => Command::Log,
         "quit" => Command::Quit,
-        "start" => return "bad",
+        "start" | "pomodoro" => return "bad",
         _ => return "unknown",
     };
     if tx.send(parsed).is_ok() {
@@ -132,16 +139,19 @@ mod tests {
         assert_eq!(dispatch("resume", &tx), "ok");
         assert_eq!(dispatch("stop", &tx), "ok");
         assert_eq!(dispatch("start 7", &tx), "ok");
+        assert_eq!(dispatch("pomodoro 7", &tx), "ok");
         assert_eq!(dispatch("log", &tx), "ok");
         assert_eq!(dispatch("quit", &tx), "ok");
         assert_eq!(dispatch("start", &tx), "bad");
         assert_eq!(dispatch("start nope", &tx), "bad");
+        assert_eq!(dispatch("pomodoro", &tx), "bad");
         assert_eq!(dispatch("bogus", &tx), "unknown");
         assert_eq!(rx.try_recv().unwrap(), Command::Show);
         assert_eq!(rx.try_recv().unwrap(), Command::Pause);
         assert_eq!(rx.try_recv().unwrap(), Command::Resume);
         assert_eq!(rx.try_recv().unwrap(), Command::Stop);
         assert_eq!(rx.try_recv().unwrap(), Command::Start(7));
+        assert_eq!(rx.try_recv().unwrap(), Command::Pomodoro(7));
         assert_eq!(rx.try_recv().unwrap(), Command::Log);
         assert_eq!(rx.try_recv().unwrap(), Command::Quit);
         assert!(rx.try_recv().is_err());

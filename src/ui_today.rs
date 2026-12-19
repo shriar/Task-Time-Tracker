@@ -49,6 +49,7 @@ enum LiveState {
 enum RowAction {
     Complete,
     Start,
+    Pomodoro,
     Pause,
     Resume,
     Stop,
@@ -565,6 +566,17 @@ fn row(
                     ) {
                         clicked = Some(RowAction::Start);
                     }
+                    if icon_action(
+                        ui,
+                        p,
+                        "󱎫",
+                        "Start pomodoro (25 min)",
+                        cols.action_w,
+                        cols.row_h,
+                        Kind::AccentGhost,
+                    ) {
+                        clicked = Some(RowAction::Pomodoro);
+                    }
                 }
             }
         });
@@ -574,6 +586,7 @@ fn row(
     match clicked {
         Some(RowAction::Complete) => app.complete_task(info.id),
         Some(RowAction::Start) => app.start(info.id),
+        Some(RowAction::Pomodoro) => app.start_pomodoro(info.id),
         Some(RowAction::Pause) => {
             app.pause_running();
         }

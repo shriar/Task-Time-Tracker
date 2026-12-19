@@ -5,6 +5,7 @@ use chrono::NaiveDate;
 use eframe::egui::{self, RichText};
 
 use crate::model::*;
+use crate::pomodoro::{BREAK_SECS, Pomodoro, PomodoroEvent, PomodoroPhase};
 use crate::store::*;
 use crate::theme::{self, Palette};
 #[cfg(windows)]
@@ -75,6 +76,8 @@ pub struct TrackerApp {
     pub rename_text: String,
     pub log_editor: Option<EntryEditor>,
     pub entry_delete: Option<u64>,
+    /// Running pomodoro focus block or its break, if any.
+    pub pomodoro: Option<Pomodoro>,
     pub palette: Palette,
     /// True while the window is hidden (to the tray on Windows, or to the
     /// Omarchy bar) but the app keeps running so a timer keeps counting.
@@ -147,6 +150,7 @@ impl TrackerApp {
             rename_text: String::new(),
             log_editor: None,
             entry_delete: None,
+            pomodoro: None,
             palette,
             window_hidden: false,
             allow_close: false,
@@ -176,6 +180,13 @@ impl TrackerApp {
         #[cfg(target_os = "linux")]
         if let Ok(spec) = std::env::var("TASK_TIME_TRACKER_AUTOSTART") {
             if let Some(id) = spec
+                .strip_prefix("pomodoro:")
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                if app.db.tasks.iter().any(|t| t.id == id && !t.archived) {
+                    app.start_pomodoro(id);
+                }
+            } else if let Some(id) = spec
                 .strip_prefix("start:")
                 .and_then(|s| s.parse::<u64>().ok())
             {
@@ -212,11 +223,12 @@ impl TrackerApp {
     fn sync_bar_state(&mut self) {
         let now = now_ts();
         let active = self.db.entries.iter().find(|e| e.is_active()).cloned();
+        let pomodoro = self.bar_pomodoro(now);
         let state = match active {
             Some(entry) => {
                 self.idle_since = None;
                 let name = self.task_name(entry.task_id);
-                if entry.is_paused() {
+                let base = if entry.is_paused() {
                     state::BarState::paused(name, entry.task_id, entry.duration_secs(now))
                 } else {
                     state::BarState::running_with_elapsed(
@@ -225,16 +237,42 @@ impl TrackerApp {
                         now,
                         entry.duration_secs(now),
                     )
-                }
+                };
+                base.with_pomodoro(pomodoro)
             }
             None => {
-                let since = *self.idle_since.get_or_insert(now);
-                state::BarState::idle_with_projects(since, self.bar_projects())
+                if let Some(pomo) = pomodoro {
+                    // On a pomodoro break: no timer runs and the idle reminder
+                    // stays quiet until the break is over.
+                    self.idle_since = None;
+                    state::BarState::idle().with_pomodoro(Some(pomo))
+                } else {
+                    let since = *self.idle_since.get_or_insert(now);
+                    state::BarState::idle_with_projects(since, self.bar_projects())
+                }
             }
         };
         if let Err(err) = state::write_state_to(&self.state_path, &state) {
             eprintln!("task-time-tracker: could not write bar state: {err}");
         }
+    }
+
+    /// The current pomodoro in the shape the bar widget renders.
+    #[cfg(target_os = "linux")]
+    fn bar_pomodoro(&self, now: i64) -> Option<state::BarPomodoro> {
+        let p = self.pomodoro?;
+        Some(state::BarPomodoro {
+            phase: match p.phase {
+                PomodoroPhase::Focus => state::BarPomodoroPhase::Focus,
+                PomodoroPhase::Break => state::BarPomodoroPhase::Break,
+            },
+            task: self.task_name(p.task_id),
+            task_id: p.task_id,
+            ends_at: if p.is_paused() { None } else { Some(p.ends_at) },
+            remaining_secs: p.remaining(now),
+            total_secs: p.total_secs,
+            paused: p.is_paused(),
+        })
     }
 
     /// Active projects and their subtasks, in Track order, with palette colors.
@@ -843,8 +881,28 @@ impl TrackerApp {
             .map(|e| e.duration_secs(now))
     }
 
-    /// Start a timer; stops any other active timer first (single active timer).
+    /// Start a timer; stops any other active timer (and pomodoro) first.
     pub fn start(&mut self, task_id: u64) {
+        let now = now_ts();
+        for e in self.db.entries.iter_mut().filter(|e| e.is_active()) {
+            e.stop_at(now);
+        }
+        self.pomodoro = None;
+        let id = self.db.alloc_id();
+        self.db.entries.push(TimeEntry {
+            id,
+            task_id,
+            start: now,
+            end: None,
+            paused_at: None,
+            paused_secs: 0,
+        });
+        self.persist();
+    }
+
+    /// Start a 25-minute pomodoro focus block on `task_id`: it begins tracking
+    /// the task right away. Replaces any active timer or pomodoro.
+    pub fn start_pomodoro(&mut self, task_id: u64) {
         let now = now_ts();
         for e in self.db.entries.iter_mut().filter(|e| e.is_active()) {
             e.stop_at(now);
@@ -858,7 +916,48 @@ impl TrackerApp {
             paused_at: None,
             paused_secs: 0,
         });
+        self.pomodoro = Some(Pomodoro::focus(task_id, now));
         self.persist();
+    }
+
+    /// Move the pomodoro clock up to `now`: closing the focus entry at the
+    /// 25-minute mark and starting the break, or ending the break. Returns
+    /// the transitions so the caller can notify the user.
+    pub fn advance_pomodoro(&mut self, now: i64) -> Vec<PomodoroEvent> {
+        let mut events = Vec::new();
+        let mut changed = false;
+        while let Some(p) = self.pomodoro {
+            if p.is_paused() || now < p.ends_at {
+                break;
+            }
+            match p.phase {
+                PomodoroPhase::Focus => {
+                    // Record exactly the focus block, even if the frame is late.
+                    for e in self.db.entries.iter_mut().filter(|e| e.is_active()) {
+                        e.stop_at(p.ends_at);
+                    }
+                    self.pomodoro = Some(Pomodoro {
+                        task_id: p.task_id,
+                        phase: PomodoroPhase::Break,
+                        ends_at: p.ends_at + BREAK_SECS,
+                        paused_left: None,
+                        total_secs: BREAK_SECS,
+                    });
+                    events.push(PomodoroEvent::FocusFinished { task_id: p.task_id });
+                    changed = true;
+                }
+                PomodoroPhase::Break => {
+                    self.pomodoro = None;
+                    events.push(PomodoroEvent::BreakFinished { task_id: p.task_id });
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if changed {
+            self.persist();
+        }
+        events
     }
 
     /// Freeze the running timer without ending it. Returns true if paused.
@@ -867,6 +966,13 @@ impl TrackerApp {
         let mut paused = false;
         for e in self.db.entries.iter_mut().filter(|e| e.is_running()) {
             paused |= e.pause_at(now);
+        }
+        if let Some(p) = &mut self.pomodoro
+            && p.phase == PomodoroPhase::Focus
+            && !p.is_paused()
+        {
+            p.paused_left = Some((p.ends_at - now).max(0));
+            paused = true;
         }
         if paused {
             self.persist();
@@ -881,18 +987,27 @@ impl TrackerApp {
         for e in self.db.entries.iter_mut().filter(|e| e.is_paused()) {
             resumed |= e.resume_at(now);
         }
+        if let Some(p) = &mut self.pomodoro
+            && let Some(left) = p.paused_left.take()
+        {
+            p.ends_at = now + left.max(0);
+            resumed = true;
+        }
         if resumed {
             self.persist();
         }
         resumed
     }
 
-    /// Stop the active timer (running or paused).
+    /// Stop the active timer (running or paused) and any pomodoro or break.
     pub fn stop_running(&mut self) {
         let now = now_ts();
         let mut stopped = false;
         for e in self.db.entries.iter_mut().filter(|e| e.is_active()) {
             stopped |= e.stop_at(now);
+        }
+        if self.pomodoro.take().is_some() {
+            stopped = true;
         }
         if stopped {
             self.persist();
@@ -936,6 +1051,10 @@ impl TrackerApp {
                     stopped |= e.stop_at(now);
                 }
             }
+            if self.pomodoro.is_some_and(|p| ids.contains(&p.task_id)) {
+                self.pomodoro = None;
+                stopped = true;
+            }
             if stopped {
                 self.persist();
             }
@@ -960,6 +1079,9 @@ impl TrackerApp {
         );
         self.db.tasks.retain(|t| !ids.contains(&t.id));
         self.db.entries.retain(|e| !ids.contains(&e.task_id));
+        if self.pomodoro.is_some_and(|p| ids.contains(&p.task_id)) {
+            self.pomodoro = None;
+        }
         if self.sub_for == Some(id) {
             self.sub_for = None;
             self.sub_name.clear();
@@ -1086,6 +1208,7 @@ impl TrackerApp {
                 return Err("End cannot be in the future.".to_owned());
             }
         }
+        let mut active_task = None;
         match entry_id {
             Some(id) => {
                 let Some(entry) = self.db.entries.iter_mut().find(|e| e.id == id) else {
@@ -1102,6 +1225,9 @@ impl TrackerApp {
                 entry.task_id = task_id;
                 entry.start = start;
                 entry.end = end;
+                if entry.is_active() {
+                    active_task = Some(task_id);
+                }
             }
             None => {
                 let Some(end) = end else {
@@ -1118,16 +1244,26 @@ impl TrackerApp {
                 });
             }
         }
+        // Retiming or moving the active focus entry keeps the pomodoro on it.
+        if let (Some(task_id), Some(p)) = (active_task, &mut self.pomodoro)
+            && p.phase == PomodoroPhase::Focus
+        {
+            p.task_id = task_id;
+        }
         self.persist();
         Ok(())
     }
 
     /// Remove one log entry (a running timer is stopped by removing it).
     pub fn delete_log_entry(&mut self, id: u64) -> bool {
+        let was_active = self.db.entries.iter().any(|e| e.id == id && e.is_active());
         let before = self.db.entries.len();
         self.db.entries.retain(|e| e.id != id);
         if self.db.entries.len() == before {
             return false;
+        }
+        if was_active {
+            self.pomodoro = None;
         }
         self.persist();
         true
@@ -1457,6 +1593,29 @@ impl eframe::App for TrackerApp {
     /// Runs before every frame, and also while the window is hidden whenever
     /// something asks for a repaint (IPC command, theme change, tray tick).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Finish pomodoro phases on time, even when the window is hidden
+        // (a repaint is scheduled for the phase boundary below).
+        let now = now_ts();
+        for event in self.advance_pomodoro(now) {
+            match event {
+                PomodoroEvent::FocusFinished { task_id } => {
+                    let name = self.task_name(task_id);
+                    notify(
+                        "Pomodoro complete",
+                        &format!("{name} — take a {} minute break.", (BREAK_SECS / 60).max(1)),
+                        "󱎫",
+                    );
+                }
+                PomodoroEvent::BreakFinished { task_id } => {
+                    let name = self.task_name(task_id);
+                    notify(
+                        "Break over",
+                        &format!("Ready for the next pomodoro on {name}."),
+                        "󰅶",
+                    );
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         {
             if let Some(rx) = &self.theme_rx {
@@ -1491,6 +1650,12 @@ impl eframe::App for TrackerApp {
                             self.start(task_id);
                         }
                     }
+                    ipc::Command::Pomodoro(task_id) => {
+                        let valid = self.db.tasks.iter().any(|t| t.id == task_id && !t.archived);
+                        if valid {
+                            self.start_pomodoro(task_id);
+                        }
+                    }
                     ipc::Command::Log => {
                         self.tab = Tab::Log;
                         self.history_date = today();
@@ -1519,17 +1684,23 @@ impl eframe::App for TrackerApp {
             self.handle_shortcuts(ctx);
         }
 
-        // Keep the live counter ticking while visible, and keep processing
-        // tray events on Windows (where they are polled, not socket-driven).
+        // Keep the live counter ticking while visible, wake up for a hidden
+        // pomodoro's phase boundary, and keep processing tray events on
+        // Windows (where they are polled, not socket-driven).
         if cfg!(windows) {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         } else if !self.window_hidden {
-            let ms = if self.running_task_id().is_some() {
+            let ms = if self.running_task_id().is_some() || self.pomodoro.is_some() {
                 250
             } else {
                 1000
             };
             ctx.request_repaint_after(std::time::Duration::from_millis(ms));
+        } else if let Some(p) = self.pomodoro
+            && !p.is_paused()
+        {
+            let left = (p.ends_at - now_ts()).max(0) as u64;
+            ctx.request_repaint_after(std::time::Duration::from_millis(left + 50));
         }
     }
 
@@ -1540,6 +1711,8 @@ impl eframe::App for TrackerApp {
         let paused = active_id.is_some() && active_id == self.paused_task_id();
         let active_name = active_id.map(|id| self.task_name(id));
         let active_secs = self.active_secs(now);
+        let pomodoro_break = self.pomodoro.filter(|p| p.phase == PomodoroPhase::Break);
+        let pomodoro_focus = self.pomodoro.filter(|p| p.phase == PomodoroPhase::Focus);
 
         // Top chrome: tabs, live timer and help.
         egui::Panel::top("tabs")
@@ -1582,57 +1755,80 @@ impl eframe::App for TrackerApp {
                         // What's left of the bar for the live timer, after the
                         // tabs and the help button.
                         let room = ui.available_width();
-                        let controls_need = if paused { 212.0 } else { 162.0 };
-                        if room > controls_need
-                            && active_id.is_some()
-                            && let (Some(name), Some(secs)) = (&active_name, active_secs)
-                        {
-                            if icon_action(
-                                ui,
-                                &palette,
-                                "■",
-                                "Stop timer",
-                                26.0,
-                                CONTROL_HEIGHT,
-                                Kind::Secondary,
-                            ) {
-                                self.stop_running();
-                            }
-                            let (glyph, tip, action) = if paused {
-                                ("▶", "Resume timer", None)
-                            } else {
-                                ("⏸", "Pause timer", Some(()))
-                            };
-                            if icon_action(
-                                ui,
-                                &palette,
-                                glyph,
-                                tip,
-                                26.0,
-                                CONTROL_HEIGHT,
-                                Kind::Primary,
-                            ) {
-                                if action.is_some() {
-                                    self.pause_running();
-                                } else {
-                                    self.resume_running();
+                        if let Some(p) = pomodoro_break {
+                            if room > 150.0 {
+                                if icon_action(
+                                    ui,
+                                    &palette,
+                                    "■",
+                                    "Skip break",
+                                    26.0,
+                                    CONTROL_HEIGHT,
+                                    Kind::Secondary,
+                                ) {
+                                    self.stop_running();
                                 }
+                                break_chip(ui, &palette, &format_mmss(p.remaining(now)));
                             }
-                            // Narrow windows keep the elapsed time and controls
-                            // but drop the task name from the chip: a stub of a
-                            // word or two is just clutter.
-                            let name_chars = ((room - controls_need) / (7.6 * palette.text_scale))
-                                .floor()
-                                .clamp(0.0, 18.0)
-                                as usize;
-                            running_chip(
-                                ui,
-                                &palette,
-                                name,
-                                secs,
-                                paused,
-                                if name_chars >= 12 { name_chars } else { 0 },
-                            );
+                        } else {
+                            let controls_need = if paused { 212.0 } else { 162.0 };
+                            if room > controls_need
+                                && active_id.is_some()
+                                && let (Some(name), Some(secs)) = (&active_name, active_secs)
+                            {
+                                if icon_action(
+                                    ui,
+                                    &palette,
+                                    "■",
+                                    "Stop timer",
+                                    26.0,
+                                    CONTROL_HEIGHT,
+                                    Kind::Secondary,
+                                ) {
+                                    self.stop_running();
+                                }
+                                let (glyph, tip, action) = if paused {
+                                    ("▶", "Resume timer", None)
+                                } else {
+                                    ("⏸", "Pause timer", Some(()))
+                                };
+                                if icon_action(
+                                    ui,
+                                    &palette,
+                                    glyph,
+                                    tip,
+                                    26.0,
+                                    CONTROL_HEIGHT,
+                                    Kind::Primary,
+                                ) {
+                                    if action.is_some() {
+                                        self.pause_running();
+                                    } else {
+                                        self.resume_running();
+                                    }
+                                }
+                                // Narrow windows keep the elapsed time and controls
+                                // but drop the task name from the chip: a stub of a
+                                // word or two is just clutter.
+                                let name_chars = ((room - controls_need)
+                                    / (7.6 * palette.text_scale))
+                                    .floor()
+                                    .clamp(0.0, 18.0)
+                                    as usize;
+                                let (time_text, is_pomodoro) = match pomodoro_focus {
+                                    Some(p) => (format_mmss(p.remaining(now)), true),
+                                    None => (format_hms(secs), false),
+                                };
+                                running_chip(
+                                    ui,
+                                    &palette,
+                                    name,
+                                    &time_text,
+                                    is_pomodoro,
+                                    paused,
+                                    if name_chars >= 12 { name_chars } else { 0 },
+                                );
+                            }
                         }
                     });
                 });
@@ -1740,11 +1936,13 @@ fn short_name(name: &str, max_chars: usize) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn running_chip(
     ui: &mut egui::Ui,
     p: &Palette,
     name: &str,
-    secs: i64,
+    time_text: &str,
+    pomodoro: bool,
     paused: bool,
     name_chars: usize,
 ) {
@@ -1780,7 +1978,7 @@ fn running_chip(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(
-                    egui::RichText::new(format_hms(secs))
+                    egui::RichText::new(time_text)
                         .size(p.small())
                         .strong()
                         .color(time_color),
@@ -1791,14 +1989,93 @@ fn running_chip(
                 if !name.is_empty() {
                     ui.label(egui::RichText::new(name).size(p.small()).color(p.text));
                 }
-                let (dot, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
-                ui.painter().circle_filled(
-                    dot.center(),
-                    3.0,
-                    if paused { p.faint } else { p.accent },
-                );
+                if pomodoro {
+                    ui.label(
+                        egui::RichText::new(if paused { "󱫞" } else { "󱎫" })
+                            .size(p.small() + 1.0)
+                            .color(if paused { p.faint } else { p.accent }),
+                    );
+                } else {
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                    ui.painter().circle_filled(
+                        dot.center(),
+                        3.0,
+                        if paused { p.faint } else { p.accent },
+                    );
+                }
             });
         });
+}
+
+/// Top-bar chip shown during a pomodoro break (no project is being tracked).
+fn break_chip(ui: &mut egui::Ui, p: &Palette, remaining: &str) {
+    egui::Frame::new()
+        .fill(p.mix(p.card(), p.track, 0.32))
+        .stroke(egui::Stroke::new(1.0, p.border()))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin {
+            left: 9,
+            right: 9,
+            top: 4,
+            bottom: 4,
+        })
+        .show(ui, |ui| {
+            // Emitted in reverse for the right-to-left top bar: reads
+            // coffee glyph, "Break", countdown.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(
+                    egui::RichText::new(remaining)
+                        .size(p.small())
+                        .strong()
+                        .color(p.dim),
+                );
+                ui.label(egui::RichText::new("Break").size(p.small()).color(p.text));
+                ui.label(egui::RichText::new("󰅶").size(p.small() + 1.0).color(p.dim));
+            });
+        });
+}
+
+/// Send a desktop notification about a finished pomodoro phase. Runs detached
+/// so the UI thread never waits on the notification daemon.
+fn notify(summary: &str, body: &str, glyph: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let summary = summary.to_owned();
+        let body = body.to_owned();
+        let glyph = glyph.to_owned();
+        std::thread::spawn(move || {
+            use std::process::{Command, Stdio};
+            let sent = Command::new("omarchy")
+                .args([
+                    "notification",
+                    "send",
+                    "--app-name",
+                    "Task Time Tracker",
+                    "-g",
+                    &glyph,
+                    &summary,
+                    &body,
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !sent {
+                let _ = Command::new("notify-send")
+                    .args(["--app-name=Task Time Tracker", &summary, &body])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (summary, body, glyph);
+    }
 }
 
 #[cfg(test)]
@@ -1824,6 +2101,7 @@ mod tests {
             rename_text: String::new(),
             log_editor: None,
             entry_delete: None,
+            pomodoro: None,
             palette: Palette::fallback(),
             window_hidden: false,
             allow_close: false,
@@ -1980,6 +2258,108 @@ mod tests {
         assert!(!st.running);
         assert!(st.idle_since.is_some());
         assert!(st.projects.iter().any(|p| p.id == pid));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pomodoro_tracks_focus_then_break_and_clears() {
+        use crate::pomodoro::{BREAK_SECS, FOCUS_SECS};
+        let (mut app, dir) = test_app("pomodoro");
+        app.add_task("P", None);
+        let pid = app.db.tasks[0].id;
+        app.start_pomodoro(pid);
+        let p = app.pomodoro.expect("pomodoro running");
+        assert_eq!(p.phase, PomodoroPhase::Focus);
+        assert_eq!(p.total_secs, FOCUS_SECS);
+        // The project is tracked right away.
+        assert_eq!(app.running_task_id(), Some(pid));
+        let st = bar_state(&app);
+        assert!(st.running);
+        let bp = st.pomodoro.expect("bar pomodoro");
+        assert_eq!(bp.phase, state::BarPomodoroPhase::Focus);
+        assert_eq!(bp.task, "P");
+        assert!(bp.ends_at.is_some());
+
+        // Not done yet.
+        assert!(app.advance_pomodoro(p.ends_at - 1).is_empty());
+        assert_eq!(app.pomodoro.unwrap().phase, PomodoroPhase::Focus);
+
+        // At the focus mark the entry closes exactly there and break starts.
+        let events = app.advance_pomodoro(p.ends_at);
+        assert_eq!(events, vec![PomodoroEvent::FocusFinished { task_id: pid }]);
+        let entry = app.db.entries.last().unwrap();
+        assert_eq!(entry.end, Some(p.ends_at));
+        assert_eq!(entry.duration_secs(p.ends_at), FOCUS_SECS);
+        let br = app.pomodoro.unwrap();
+        assert_eq!(br.phase, PomodoroPhase::Break);
+        assert_eq!(br.ends_at, p.ends_at + BREAK_SECS);
+        assert_eq!(br.total_secs, BREAK_SECS);
+        let st = bar_state(&app);
+        assert!(!st.running);
+        assert!(st.idle_since.is_none());
+        assert_eq!(st.pomodoro.unwrap().phase, state::BarPomodoroPhase::Break);
+
+        // Ending the break clears the pomodoro and arms the idle reminder.
+        let events = app.advance_pomodoro(br.ends_at);
+        assert_eq!(events, vec![PomodoroEvent::BreakFinished { task_id: pid }]);
+        assert!(app.pomodoro.is_none());
+        let st = bar_state(&app);
+        assert!(!st.running);
+        assert!(st.pomodoro.is_none());
+        assert!(st.idle_since.is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pomodoro_pauses_resumes_and_cancels_with_timer() {
+        use crate::pomodoro::FOCUS_SECS;
+        let (mut app, dir) = test_app("pomodoro-pause");
+        app.add_task("P", None);
+        let pid = app.db.tasks[0].id;
+        app.add_task("Q", None);
+        let qid = app.db.tasks[1].id;
+
+        app.start_pomodoro(pid);
+        assert!(app.pause_running());
+        let paused = app.pomodoro.unwrap();
+        assert!(paused.is_paused());
+        let left = paused.paused_left.unwrap();
+        assert!(left > FOCUS_SECS - 10 && left <= FOCUS_SECS);
+        let st = bar_state(&app);
+        assert!(st.paused);
+        let bp = st.pomodoro.unwrap();
+        assert!(bp.paused && bp.ends_at.is_none() && bp.remaining_secs == left);
+
+        // A paused pomodoro never expires on its own.
+        assert!(app.advance_pomodoro(now_ts() + 10_000).is_empty());
+
+        // Resuming re-arms the countdown with the saved time left.
+        assert!(app.resume_running());
+        let resumed = app.pomodoro.unwrap();
+        assert!(!resumed.is_paused());
+        let slack = (resumed.ends_at - left - now_ts()).abs();
+        assert!(slack <= 2, "countdown re-armed near now, off by {slack}s");
+
+        // Stopping the timer cancels the pomodoro.
+        app.stop_running();
+        assert!(app.pomodoro.is_none());
+        assert!(app.running_task_id().is_none());
+
+        // Starting a plain timer cancels a break.
+        app.start_pomodoro(pid);
+        let ends = app.pomodoro.unwrap().ends_at;
+        app.advance_pomodoro(ends);
+        assert_eq!(app.pomodoro.unwrap().phase, PomodoroPhase::Break);
+        app.start(qid);
+        assert!(app.pomodoro.is_none());
+        assert_eq!(app.running_task_id(), Some(qid));
+
+        // Archiving the task cancels its pomodoro too.
+        app.start_pomodoro(qid);
+        app.set_archived(qid, true);
+        assert!(app.pomodoro.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

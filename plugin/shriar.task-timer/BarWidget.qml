@@ -21,6 +21,16 @@ BarWidget {
   property int nowSecs: Math.floor(Date.now() / 1000)
   property bool popupOpen: false
 
+  // Active pomodoro (a 25 minute focus block or its break) published by the
+  // app alongside the timer state.
+  property bool pomodoroActive: false
+  property string pomodoroPhase: "focus"
+  property string pomodoroTask: ""
+  property double pomodoroEndsAt: 0
+  property int pomodoroRemaining: 0
+  property int pomodoroTotal: 0
+  property bool pomodoroPaused: false
+
   // Record-time reminder: after `reminderDelaySecs` with no timer running, a
   // small popup opens from the bar listing active projects to start (or to
   // log time). It opens once per idle stretch and never takes keyboard focus.
@@ -47,6 +57,24 @@ BarWidget {
   )
   readonly property string icon: root.timerPaused ? "󱫞" : "󱎫"
   readonly property color popupText: Commons.Color.popups.text
+  readonly property bool pomodoroFocus: root.pomodoroActive && root.pomodoroPhase === "focus"
+  readonly property bool pomodoroBreak: root.pomodoroActive && root.pomodoroPhase === "break"
+  // Whole seconds left in the pomodoro phase (frozen while paused).
+  readonly property int pomodoroLeft: root.pomodoroPaused
+    ? root.pomodoroRemaining
+    : Math.max(0, Math.floor(root.pomodoroEndsAt - root.nowSecs))
+  readonly property string pomodoroClock: root.formatCountdown(root.pomodoroLeft)
+  readonly property real pomodoroFraction: root.pomodoroTotal > 0
+    ? Math.max(0, Math.min(1, (root.pomodoroTotal - root.pomodoroLeft) / root.pomodoroTotal))
+    : 0
+  readonly property string displayPomodoroTask: root.pomodoroTask.length > 0
+    ? root.pomodoroTask
+    : strings.t("untitled")
+  // "running" while a timer counts, "break" during a pomodoro break, otherwise
+  // the idle reminder card.
+  readonly property string popupMode: root.timerRunning
+    ? "running"
+    : (root.pomodoroBreak ? "break" : "reminder")
 
   readonly property string runtimeDir: Quickshell.env("TASK_TIME_TRACKER_RUNTIME_DIR")
     || ((Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/task-time-tracker")
@@ -92,6 +120,39 @@ BarWidget {
     return hh + ":" + mm + ":" + ss
   }
 
+  function formatCountdown(total) {
+    var s = Math.max(0, Math.floor(total))
+    var h = Math.floor(s / 3600)
+    var m = Math.floor((s % 3600) / 60)
+    var sec = s % 60
+    var mm = m < 10 ? "0" + m : String(m)
+    var ss = sec < 10 ? "0" + sec : String(sec)
+    return h > 0 ? h + ":" + mm + ":" + ss : mm + ":" + ss
+  }
+
+  function applyPomodoro(parsed) {
+    var pm = parsed && typeof parsed.pomodoro === "object" && parsed.pomodoro !== null
+      ? parsed.pomodoro
+      : null
+    if (!pm) {
+      root.pomodoroActive = false
+      root.pomodoroPhase = "focus"
+      root.pomodoroTask = ""
+      root.pomodoroEndsAt = 0
+      root.pomodoroRemaining = 0
+      root.pomodoroTotal = 0
+      root.pomodoroPaused = false
+      return
+    }
+    root.pomodoroActive = true
+    root.pomodoroPhase = pm.phase === "break" ? "break" : "focus"
+    root.pomodoroTask = typeof pm.task === "string" ? pm.task : ""
+    root.pomodoroEndsAt = typeof pm.endsAt === "number" ? pm.endsAt : 0
+    root.pomodoroRemaining = typeof pm.remainingSecs === "number" ? pm.remainingSecs : 0
+    root.pomodoroTotal = typeof pm.totalSecs === "number" ? pm.totalSecs : 0
+    root.pomodoroPaused = pm.paused === true
+  }
+
   function applyState() {
     var parsed = null
     try {
@@ -99,6 +160,7 @@ BarWidget {
     } catch (e) {
       parsed = null
     }
+    root.applyPomodoro(parsed)
     if (parsed && parsed.running === true) {
       root.taskName = typeof parsed.task === "string" ? parsed.task : ""
       root.timerPaused = parsed.paused === true
@@ -139,7 +201,7 @@ BarWidget {
   }
 
   function maybeOpenReminder() {
-    if (root.timerRunning || root.popupOpen) return
+    if (root.timerRunning || root.pomodoroActive || root.popupOpen) return
     if (root.reminderOpen && root.reminderSwitched) {
       // Hidden only because another popout was open; take the popout back
       // once the bar is free again.
@@ -166,6 +228,7 @@ BarWidget {
     root.idleSince = -1
     root.projects = []
     root.promptedFor = -1
+    root.applyPomodoro(null)
     root.close()
   }
 
@@ -180,12 +243,13 @@ BarWidget {
     onFileChanged: reload()
   }
 
-  // Runs only while a timer is actively counting; paused timers stay frozen
-  // at baseElapsed and request no periodic file reads.
+  // Runs while a timer counts or a pomodoro countdown ticks; paused timers
+  // and paused pomodoros stay frozen and request no periodic file reads.
   Timer {
     interval: 1000
     repeat: true
-    running: root.timerRunning && !root.timerPaused
+    running: (root.timerRunning && !root.timerPaused)
+      || (root.pomodoroActive && root.pomodoroEndsAt > 0)
     triggeredOnStart: true
     onTriggered: root.nowSecs = Math.floor(Date.now() / 1000)
   }
@@ -198,7 +262,7 @@ BarWidget {
   Timer {
     interval: 2000
     repeat: true
-    running: !root.timerRunning
+    running: !root.timerRunning && !root.pomodoroActive
     triggeredOnStart: true
     onTriggered: {
       stateFile.reload()
@@ -210,21 +274,31 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: root.timerRunning
-      ? root.icon + " " + root.elapsed
-      : root.icon
-    dimmed: root.timerPaused
-    tooltipText: root.timerRunning
-      ? strings.t(root.timerPaused ? "tooltip.paused" : "tooltip.running")
-          .arg(root.displayTask).arg(root.elapsed)
-      : strings.t("tooltip.idle")
+    text: root.pomodoroActive
+      ? (root.pomodoroBreak ? "󰅶 " : (root.pomodoroPaused ? "󱫞 " : "󱎫 ")) + root.pomodoroClock
+      : (root.timerRunning ? root.icon + " " + root.elapsed : root.icon)
+    dimmed: root.pomodoroActive
+      ? (root.pomodoroFocus && root.pomodoroPaused)
+      : root.timerPaused
+    tooltipText: root.pomodoroActive
+      ? (root.pomodoroBreak
+          ? strings.t("tooltip.break").arg(root.pomodoroClock)
+          : (root.pomodoroPaused
+              ? strings.t("tooltip.pomodoro_paused")
+                  .arg(root.displayPomodoroTask).arg(root.pomodoroClock)
+              : strings.t("tooltip.pomodoro")
+                  .arg(root.displayPomodoroTask).arg(root.pomodoroClock)))
+      : (root.timerRunning
+          ? strings.t(root.timerPaused ? "tooltip.paused" : "tooltip.running")
+              .arg(root.displayTask).arg(root.elapsed)
+          : strings.t("tooltip.idle"))
     onPressed: function(mouseButton) {
       if (!root.bar) return
       if (mouseButton === Qt.RightButton) {
-        if (root.timerRunning) root.bar.run("task-time-tracker stop")
+        if (root.timerRunning || root.pomodoroActive) root.bar.run("task-time-tracker stop")
         return
       }
-      if (root.timerRunning) root.popupOpen = !root.popupOpen
+      if (root.timerRunning || root.pomodoroActive) root.popupOpen = !root.popupOpen
       else if (root.reminderOpen || root.popupOpen) root.close()
       else root.bar.run("task-time-tracker open")
     }
@@ -237,23 +311,25 @@ BarWidget {
     owner: root
     open: root.popupOpen
     // The reminder is passive: it must not take keyboard focus from whatever
-    // the user is typing in, so only the timer popup grabs input.
-    triggerMode: root.timerRunning ? "click" : "hover"
-    contentWidth: popup.fittedContentWidth(Style.space(root.timerRunning ? 280 : 300))
+    // the user is typing in, so only the timer/break popups grab input.
+    triggerMode: root.popupMode === "reminder" ? "hover" : "click"
+    contentWidth: popup.fittedContentWidth(Style.space(root.popupMode === "reminder" ? 300 : 280))
     contentHeight: popup.fittedContentHeight(
-      root.timerRunning ? runningContent.implicitHeight : reminderContent.implicitHeight)
+      root.popupMode === "running"
+        ? runningContent.implicitHeight
+        : (root.popupMode === "break" ? breakContent.implicitHeight : reminderContent.implicitHeight))
 
     Column {
       id: runningContent
-      visible: root.timerRunning
+      visible: root.popupMode === "running"
       width: parent.width
       spacing: Style.space(8)
 
       Text {
         textFormat: Text.PlainText
-        text: root.timerPaused
-          ? strings.t("status.paused")
-          : strings.t("status.tracking")
+        text: root.pomodoroFocus
+          ? strings.t("status.pomodoro")
+          : (root.timerPaused ? strings.t("status.paused") : strings.t("status.tracking"))
         color: root.popupText
         opacity: 0.7
         font.family: Style.font.family
@@ -273,12 +349,28 @@ BarWidget {
 
       Text {
         textFormat: Text.PlainText
-        text: root.elapsed
+        text: root.pomodoroFocus ? root.pomodoroClock : root.elapsed
         color: root.timerPaused ? root.popupText : Commons.Color.accent
         opacity: root.timerPaused ? 0.65 : 1.0
         font.family: Style.font.family
         font.pixelSize: Style.font.display
         font.bold: true
+      }
+
+      Rectangle {
+        visible: root.pomodoroFocus
+        width: parent.width
+        height: 4
+        radius: 2
+        color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.15)
+
+        Rectangle {
+          width: parent.width * root.pomodoroFraction
+          height: parent.height
+          radius: 2
+          color: root.timerPaused ? root.popupText : Commons.Color.accent
+          opacity: root.timerPaused ? 0.5 : 1.0
+        }
       }
 
       Row {
@@ -331,8 +423,85 @@ BarWidget {
     }
 
     Column {
+      id: breakContent
+      visible: root.popupMode === "break"
+      width: parent.width
+      spacing: Style.space(8)
+
+      Text {
+        textFormat: Text.PlainText
+        text: strings.t("status.break")
+        color: root.popupText
+        opacity: 0.7
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        text: root.displayPomodoroTask
+        color: root.popupText
+        font.family: Style.font.family
+        font.pixelSize: Style.font.subtitle
+        font.bold: true
+        elide: Text.ElideRight
+        width: parent.width
+      }
+
+      Text {
+        textFormat: Text.PlainText
+        text: root.pomodoroClock
+        color: root.popupText
+        opacity: 0.8
+        font.family: Style.font.family
+        font.pixelSize: Style.font.display
+        font.bold: true
+      }
+
+      Rectangle {
+        width: parent.width
+        height: 4
+        radius: 2
+        color: Qt.rgba(root.popupText.r, root.popupText.g, root.popupText.b, 0.15)
+
+        Rectangle {
+          width: parent.width * root.pomodoroFraction
+          height: parent.height
+          radius: 2
+          color: root.popupText
+          opacity: 0.55
+        }
+      }
+
+      Button {
+        width: parent.width
+        text: strings.t("action.skip_break")
+        iconText: "󰓛"
+        foreground: root.popupText
+        accent: Commons.Color.accent
+        bordered: true
+        onClicked: {
+          if (root.bar) root.bar.run("task-time-tracker stop")
+          root.close()
+        }
+      }
+
+      Button {
+        width: parent.width
+        text: strings.t("action.open")
+        foreground: root.popupText
+        accent: Commons.Color.accent
+        bordered: false
+        onClicked: {
+          if (root.bar) root.bar.run("task-time-tracker open")
+          root.close()
+        }
+      }
+    }
+
+    Column {
       id: reminderContent
-      visible: !root.timerRunning
+      visible: root.popupMode === "reminder"
       width: parent.width
       spacing: Style.space(8)
 

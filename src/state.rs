@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA: u32 = 3;
+pub const SCHEMA: u32 = 4;
 
 /// One project or subtask the bar's record-time reminder can start.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,6 +29,30 @@ pub struct BarProject {
     /// Accent colour for the row's dot, as `#rrggbb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BarPomodoroPhase {
+    Focus,
+    Break,
+}
+
+/// Active pomodoro, so the bar can show its countdown and controls.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BarPomodoro {
+    pub phase: BarPomodoroPhase,
+    pub task: String,
+    pub task_id: u64,
+    /// Unix timestamp when the phase ends; absent while paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<i64>,
+    /// Seconds left when this state was written (used while paused).
+    pub remaining_secs: i64,
+    pub total_secs: i64,
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -58,6 +82,9 @@ pub struct BarState {
     /// Active projects and subtasks to offer in that reminder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<BarProject>,
+    /// Running pomodoro focus or break, when one is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pomodoro: Option<BarPomodoro>,
 }
 
 impl BarState {
@@ -72,6 +99,7 @@ impl BarState {
             elapsed_secs: None,
             idle_since: None,
             projects: Vec::new(),
+            pomodoro: None,
         }
     }
 
@@ -86,7 +114,14 @@ impl BarState {
             elapsed_secs: None,
             idle_since: Some(idle_since),
             projects,
+            pomodoro: None,
         }
+    }
+
+    /// Attach the active pomodoro (focus or break) to this state.
+    pub fn with_pomodoro(mut self, pomodoro: Option<BarPomodoro>) -> Self {
+        self.pomodoro = pomodoro;
+        self
     }
 
     pub fn running_with_elapsed(
@@ -105,6 +140,7 @@ impl BarState {
             elapsed_secs: Some(elapsed_secs.max(0)),
             idle_since: None,
             projects: Vec::new(),
+            pomodoro: None,
         }
     }
 
@@ -119,6 +155,7 @@ impl BarState {
             elapsed_secs: Some(elapsed_secs.max(0)),
             idle_since: None,
             projects: Vec::new(),
+            pomodoro: None,
         }
     }
 }
@@ -212,13 +249,44 @@ mod tests {
         assert!(text.contains("\"color\":\"#7aa2f7\""));
         let back: BarState = serde_json::from_str(&text).unwrap();
         assert_eq!(back, reminder);
-        // Schema 2 files (before the reminder) still parse.
+        // A pomodoro rides along with the timer or an idle break state.
+        let focus = BarState::running_with_elapsed("Write docs".into(), 7, 1_700_000_000, 12)
+            .with_pomodoro(Some(BarPomodoro {
+                phase: BarPomodoroPhase::Focus,
+                task: "Write docs".into(),
+                task_id: 7,
+                ends_at: Some(1_700_001_500),
+                remaining_secs: 1_500,
+                total_secs: 1_500,
+                paused: false,
+            }));
+        let text = serde_json::to_string(&focus).unwrap();
+        assert!(text.contains("\"pomodoro\":{"));
+        assert!(text.contains("\"phase\":\"focus\""));
+        assert!(text.contains("\"endsAt\":1700001500"));
+        let back: BarState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, focus);
+        let brk = BarState::idle().with_pomodoro(Some(BarPomodoro {
+            phase: BarPomodoroPhase::Break,
+            task: "Write docs".into(),
+            task_id: 7,
+            ends_at: Some(1_700_000_300),
+            remaining_secs: 300,
+            total_secs: 300,
+            paused: false,
+        }));
+        let text = serde_json::to_string(&brk).unwrap();
+        assert!(text.contains("\"phase\":\"break\""));
+        assert!(!text.contains("idleSince"));
+        assert_eq!(serde_json::from_str::<BarState>(&text).unwrap(), brk);
+        // Schema 2 files (before the reminder and pomodoro) still parse.
         let old: BarState = serde_json::from_str(
             r#"{"schema":2,"running":false,"paused":false,"task":"A","elapsedSecs":5}"#,
         )
         .unwrap();
         assert!(old.idle_since.is_none());
         assert!(old.projects.is_empty());
+        assert!(old.pomodoro.is_none());
         // A second write replaces the file and leaves no stale temp files.
         let idle = BarState::idle();
         write_atomic(&path, &serde_json::to_string(&idle).unwrap()).unwrap();

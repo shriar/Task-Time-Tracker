@@ -32,6 +32,12 @@ if command -v omarchy >/dev/null 2>&1; then
       sleep 0.5
     done
   fi
+  # A running shell keeps the widget definition it loaded at login (file
+  # changes don't recompile it reliably), so restart the shell to show this
+  # widget version right away.
+  if omarchy-shell -q shell ping >/dev/null 2>&1; then
+    omarchy-restart-shell >/dev/null 2>&1 || true
+  fi
 fi
 
 echo "Installed task-time-tracker to $HOME/.local/bin/task-time-tracker"

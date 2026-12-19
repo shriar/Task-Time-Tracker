@@ -1,12 +1,12 @@
 use eframe::egui::{self, RichText, Ui};
 
-use crate::app::{Tab, TaskSort, TrackerApp};
+use crate::app::{Tab, TrackerApp};
 use crate::model::{Task, format_hm, format_hms, now_ts, today};
 use crate::theme::Palette;
 use crate::ui_kit::{
     ArrangeAction, DragTask, DropBlock, Kind, button_width, card, divider, drag_autoscroll,
     fill_width, ghost_button, handle_drop_group, icon_action, paint_drag_preview, paint_grip,
-    progress_bar, row_drag_and_arrange, sort_menu_button, styled_button,
+    progress_bar, row_drag_and_arrange, styled_button,
 };
 
 // Compact single-line rows: one accent gutter, a subtle drag grip, a shared
@@ -69,16 +69,11 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
 
     ui.horizontal(|ui| {
         ui.heading("Track");
+        #[cfg(windows)]
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            #[cfg(windows)]
             if crate::ui_kit::button(ui, &p, "Mini timer", 0.0).clicked() {
                 app.mini_visible = !app.mini_visible;
-            }
-            if tops.len() >= 2
-                && let Some(sort) = sort_menu_button(ui, &p, modal_open)
-            {
-                app.sort_projects(false, sort);
             }
         });
     });
@@ -321,7 +316,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                 app.move_task_in_list(id, &siblings, pos);
             }
             ArrangeAction::SortSubtasksAsc => {
-                app.sort_subtasks(id, TaskSort::NameAsc);
+                app.sort_subtasks_by_name(id);
             }
         }
     }

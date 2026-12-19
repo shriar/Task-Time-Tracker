@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA: u32 = 5;
+pub const SCHEMA: u32 = 6;
 
 /// One project or subtask the bar's record-time reminder can start.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -71,10 +71,14 @@ pub struct BarState {
     /// when the app isn't running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_since: Option<i64>,
-    /// Active projects and subtasks to offer in that reminder.
+    /// Active projects and subtasks (Track order) for the idle reminder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<BarProject>,
-    /// Running pomodoro focus or break, when one is active.
+    /// Active projects and subtasks sorted by most recently tracked, for the
+    /// quick picker that opens when the bar icon is clicked while idle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<BarProject>,
+    /// Running pomodoro target countdown, when one is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pomodoro: Option<BarPomodoro>,
 }
@@ -91,6 +95,7 @@ impl BarState {
             elapsed_secs: None,
             idle_since: None,
             projects: Vec::new(),
+            recent: Vec::new(),
             pomodoro: None,
         }
     }
@@ -106,13 +111,20 @@ impl BarState {
             elapsed_secs: None,
             idle_since: Some(idle_since),
             projects,
+            recent: Vec::new(),
             pomodoro: None,
         }
     }
 
-    /// Attach the active pomodoro (focus or break) to this state.
+    /// Attach the active pomodoro target, if any.
     pub fn with_pomodoro(mut self, pomodoro: Option<BarPomodoro>) -> Self {
         self.pomodoro = pomodoro;
+        self
+    }
+
+    /// Attach the recently-tracked-first project list for the idle picker.
+    pub fn with_recent(mut self, recent: Vec<BarProject>) -> Self {
+        self.recent = recent;
         self
     }
 
@@ -132,6 +144,7 @@ impl BarState {
             elapsed_secs: Some(elapsed_secs.max(0)),
             idle_since: None,
             projects: Vec::new(),
+            recent: Vec::new(),
             pomodoro: None,
         }
     }
@@ -147,6 +160,7 @@ impl BarState {
             elapsed_secs: Some(elapsed_secs.max(0)),
             idle_since: None,
             projects: Vec::new(),
+            recent: Vec::new(),
             pomodoro: None,
         }
     }
@@ -241,6 +255,17 @@ mod tests {
         assert!(text.contains("\"color\":\"#7aa2f7\""));
         let back: BarState = serde_json::from_str(&text).unwrap();
         assert_eq!(back, reminder);
+        // The idle state also lists projects most-recently-tracked first.
+        let picker =
+            BarState::idle_with_projects(1_700_000_100, vec![]).with_recent(vec![BarProject {
+                id: 9,
+                name: "Recent".into(),
+                sub: true,
+                color: None,
+            }]);
+        let text = serde_json::to_string(&picker).unwrap();
+        assert!(text.contains("\"recent\":[{"));
+        assert_eq!(serde_json::from_str::<BarState>(&text).unwrap(), picker);
         // A pomodoro countdown rides along with the running or paused timer.
         let focus = BarState::running_with_elapsed("Write docs".into(), 7, 1_700_000_000, 12)
             .with_pomodoro(Some(BarPomodoro {

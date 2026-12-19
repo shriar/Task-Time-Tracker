@@ -3,7 +3,7 @@
   "tooltip.paused": "%1 — %2 (paused). Click for Resume / Stop, right-click to stop.",
   "tooltip.pomodoro": "%1 — pomodoro %2. Click for Pause / Stop, right-click to stop.",
   "tooltip.pomodoro_paused": "%1 — pomodoro paused at %2. Click for Resume / Stop.",
-  "tooltip.idle": "Task Time Tracker. Click to open.",
+  "tooltip.idle": "Task Time Tracker. Click for recent projects or to open the tracker.",
   "untitled": "Untitled task",
   "status.tracking": "Tracking",
   "status.paused": "Paused",
@@ -15,5 +15,8 @@
   "action.log": "Log time…",
   "action.close": "Close",
   "reminder.title": "Record time",
-  "reminder.hint": "No timer for %1 minutes. Pick a project to start:"
+  "reminder.hint": "No timer for %1 minutes. Pick a project to start:",
+  "picker.title": "Start timer",
+  "picker.hint": "Most recent projects — pick one to start tracking:",
+  "picker.empty": "No projects yet. Open the tracker to add one."
 }

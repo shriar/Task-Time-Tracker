@@ -1,13 +1,12 @@
 use eframe::egui::{self, Margin, RichText, Ui};
 
-use crate::app::{TaskSort, TrackerApp};
+use crate::app::TrackerApp;
 use crate::model::Task;
 use crate::theme::Palette;
 use crate::ui_kit::{
     ArrangeAction, CONTROL_HEIGHT, DragTask, DropBlock, Kind, button_width, card, danger_button,
     divider, drag_autoscroll, empty_state, fill_width, ghost_button, handle_drop_group, muted_tag,
-    paint_drag_preview, paint_grip, primary_button, row_drag_and_arrange, sort_menu_button,
-    styled_button,
+    paint_drag_preview, paint_grip, primary_button, row_drag_and_arrange, styled_button,
 };
 
 const ACCENT_W: f32 = 4.0;
@@ -56,16 +55,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
             let active = app.active_projects();
             let archived = app.archived_projects();
 
-            ui.horizontal(|ui| {
-                ui.heading("Projects");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if active.len() >= 2
-                        && let Some(sort) = sort_menu_button(ui, &p, modal_open)
-                    {
-                        app.sort_projects(false, sort);
-                    }
-                });
-            });
+            ui.heading("Projects");
 
             ui.label(
                 RichText::new(format!(
@@ -276,7 +266,7 @@ fn project_group_card(
                 app.move_task_in_list(id, &siblings, pos);
             }
             ArrangeAction::SortSubtasksAsc => {
-                app.sort_subtasks(id, TaskSort::NameAsc);
+                app.sort_subtasks_by_name(id);
             }
         }
     }

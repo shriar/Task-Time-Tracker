@@ -21,8 +21,8 @@ BarWidget {
   property int nowSecs: Math.floor(Date.now() / 1000)
   property bool popupOpen: false
 
-  // Active pomodoro (a 25 minute focus block or its break) published by the
-  // app alongside the timer state.
+  // Active pomodoro target countdown published by the app alongside the timer
+  // state.
   property bool pomodoroActive: false
   property string pomodoroTask: ""
   property double pomodoroEndsAt: 0
@@ -36,6 +36,11 @@ BarWidget {
   readonly property int reminderDelaySecs: 300
   property double idleSince: -1
   property var projects: []
+  // Projects and subtasks sorted by most recently tracked, for the click
+  // picker that opens from the bar icon while idle.
+  property var recentProjects: []
+  // True while the click-to-start picker is open (not the auto reminder).
+  property bool pickerOpen: false
   // The idleSince value this widget already handled (prompted or skipped).
   property double promptedFor: -1
   // True while the reminder is active: it stays on screen (reclaiming the bar
@@ -68,8 +73,14 @@ BarWidget {
   readonly property string displayPomodoroTask: root.pomodoroTask.length > 0
     ? root.pomodoroTask
     : strings.t("untitled")
-  // "running" while a timer counts, otherwise the idle reminder card.
-  readonly property string popupMode: root.timerRunning ? "running" : "reminder"
+  // "running" while a timer counts; otherwise the auto reminder or the
+  // click-to-start picker, which share one layout.
+  readonly property string popupMode: root.timerRunning
+    ? "running"
+    : (root.reminderOpen ? "reminder" : "picker")
+  readonly property var idleList: root.popupMode === "picker"
+    ? (root.recentProjects.length > 0 ? root.recentProjects : root.projects)
+    : root.projects
 
   readonly property string runtimeDir: Quickshell.env("TASK_TIME_TRACKER_RUNTIME_DIR")
     || ((Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/task-time-tracker")
@@ -89,6 +100,7 @@ BarWidget {
   function close() {
     root.reminderOpen = false
     root.reminderSwitched = false
+    root.pickerOpen = false
     root.popupOpen = false
   }
 
@@ -165,8 +177,9 @@ BarWidget {
       // and the next idle stretch gets its own reminder.
       root.idleSince = -1
       root.projects = []
+      root.recentProjects = []
       root.promptedFor = -1
-      if (root.reminderOpen) root.close()
+      if (root.reminderOpen || root.pickerOpen) root.close()
     } else {
       var wasActive = root.timerRunning
       root.timerRunning = false
@@ -177,10 +190,15 @@ BarWidget {
       if (wasActive) root.close()
       var since = parsed && typeof parsed.idleSince === "number" ? parsed.idleSince : -1
       var list = parsed && Array.isArray(parsed.projects) ? parsed.projects : []
+      var recent = parsed && Array.isArray(parsed.recent) ? parsed.recent : []
       if (since !== root.idleSince) root.promptedFor = -1
       root.idleSince = since
       root.projects = list
-      if (since <= 0 || list.length === 0) {
+      root.recentProjects = recent
+      if (since <= 0) {
+        // The app is gone (or never ran): neither idle popup applies.
+        if (root.reminderOpen || root.pickerOpen) root.close()
+      } else if (list.length === 0) {
         if (root.reminderOpen) root.close()
       } else if (!root.loadedOnce
           && Math.floor(Date.now() / 1000) - since >= root.reminderDelaySecs) {
@@ -220,6 +238,7 @@ BarWidget {
     root.startedAt = 0
     root.idleSince = -1
     root.projects = []
+    root.recentProjects = []
     root.promptedFor = -1
     root.applyPomodoro(null)
     root.close()
@@ -287,9 +306,20 @@ BarWidget {
         if (root.timerRunning || root.pomodoroActive) root.bar.run("task-time-tracker stop")
         return
       }
-      if (root.timerRunning || root.pomodoroActive) root.popupOpen = !root.popupOpen
-      else if (root.reminderOpen || root.popupOpen) root.close()
-      else root.bar.run("task-time-tracker open")
+      if (root.timerRunning || root.pomodoroActive) {
+        root.popupOpen = !root.popupOpen
+      } else if (root.reminderOpen || root.pickerOpen) {
+        root.close()
+      } else if (root.projects.length === 0 && root.recentProjects.length === 0) {
+        // Nothing to pick (e.g. the app isn't running): open the tracker.
+        root.bar.run("task-time-tracker open")
+      } else {
+        // Opening the picker counts as having prompted for this idle stretch,
+        // so a reminder doesn't pop right after the picker closes.
+        root.promptedFor = root.idleSince
+        root.pickerOpen = true
+        root.popupOpen = true
+      }
     }
   }
 
@@ -306,7 +336,7 @@ BarWidget {
     contentHeight: popup.fittedContentHeight(
       root.popupMode === "running"
         ? runningContent.implicitHeight
-        : reminderContent.implicitHeight)
+        : idleContent.implicitHeight)
 
     Column {
       id: runningContent
@@ -411,9 +441,10 @@ BarWidget {
       }
     }
 
+    // Shared by the auto "Record time" reminder and the click-to-start picker.
     Column {
-      id: reminderContent
-      visible: root.popupMode === "reminder"
+      id: idleContent
+      visible: root.popupMode !== "running"
       width: parent.width
       spacing: Style.space(8)
 
@@ -425,7 +456,9 @@ BarWidget {
           anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
-          text: strings.t("reminder.title")
+          text: root.popupMode === "picker"
+            ? strings.t("picker.title")
+            : strings.t("reminder.title")
           color: root.popupText
           font.family: Style.font.family
           font.pixelSize: Style.font.subtitle
@@ -449,7 +482,9 @@ BarWidget {
 
       Text {
         textFormat: Text.PlainText
-        text: strings.t("reminder.hint").arg(Math.round(root.reminderDelaySecs / 60))
+        text: root.popupMode === "picker"
+          ? strings.t("picker.hint")
+          : strings.t("reminder.hint").arg(Math.round(root.reminderDelaySecs / 60))
         color: root.popupText
         opacity: 0.7
         wrapMode: Text.WordWrap
@@ -487,7 +522,8 @@ BarWidget {
           spacing: Style.space(4)
 
           Repeater {
-            model: root.projects
+            id: projectRepeater
+            model: root.idleList
             delegate: Item {
               id: projectRow
               width: projectColumn.width
@@ -538,15 +574,31 @@ BarWidget {
         }
       }
 
+      Text {
+        visible: root.popupMode === "picker" && projectRepeater.count === 0
+        textFormat: Text.PlainText
+        text: strings.t("picker.empty")
+        color: root.popupText
+        opacity: 0.7
+        wrapMode: Text.WordWrap
+        width: parent.width
+        font.family: Style.font.family
+        font.pixelSize: Style.font.bodySmall
+      }
+
       Button {
         width: parent.width
-        text: strings.t("action.log")
-        iconText: "󰃰"
+        text: root.popupMode === "picker"
+          ? strings.t("action.open")
+          : strings.t("action.log")
+        iconText: root.popupMode === "picker" ? "" : "󰃰"
         foreground: root.popupText
         accent: Commons.Color.accent
         bordered: true
         onClicked: {
-          if (root.bar) root.bar.run("task-time-tracker log")
+          if (root.bar) root.bar.run(root.popupMode === "picker"
+            ? "task-time-tracker open"
+            : "task-time-tracker log")
           root.close()
         }
       }

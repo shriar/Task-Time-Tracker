@@ -32,16 +32,6 @@ pub enum MovePos {
     Bottom,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TaskSort {
-    NameAsc,
-    NameDesc,
-    MostTrackedToday,
-    MostTrackedTotal,
-    OldestFirst,
-    NewestFirst,
-}
-
 use crate::ui_kit::{
     self, CONTENT_MARGIN_X, CONTROL_HEIGHT, Kind, button, danger_button, icon_action, nav_button,
     primary_button, soft_button,
@@ -262,6 +252,7 @@ impl TrackerApp {
             None => {
                 let since = *self.idle_since.get_or_insert(now);
                 state::BarState::idle_with_projects(since, self.bar_projects())
+                    .with_recent(self.bar_recent())
             }
         };
         if let Err(err) = state::write_state_to(&self.state_path, &state) {
@@ -286,33 +277,69 @@ impl TrackerApp {
     /// Active projects and their subtasks, in Track order, with palette colors.
     #[cfg(target_os = "linux")]
     fn bar_projects(&self) -> Vec<state::BarProject> {
-        fn hex(c: egui::Color32) -> String {
-            format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
-        }
         let mut out = Vec::new();
         for task in self.active_projects() {
             if out.len() >= 24 {
                 break;
             }
-            out.push(state::BarProject {
-                id: task.id,
-                name: task.name,
-                sub: false,
-                color: Some(hex(self.palette.task_color(task.id))),
-            });
+            out.push(self.bar_project(task.id, &task.name, false));
             for subtask in self.subtasks(task.id) {
                 if out.len() >= 24 {
                     break;
                 }
-                out.push(state::BarProject {
-                    id: subtask.id,
-                    name: subtask.name,
-                    sub: true,
-                    color: Some(hex(self.palette.task_color(subtask.id))),
-                });
+                out.push(self.bar_project(subtask.id, &subtask.name, true));
             }
         }
         out
+    }
+
+    /// One bar row with the task's palette colour.
+    #[cfg(target_os = "linux")]
+    fn bar_project(&self, id: u64, name: &str, sub: bool) -> state::BarProject {
+        let c = self.palette.task_color(id);
+        state::BarProject {
+            id,
+            name: name.to_owned(),
+            sub,
+            color: Some(format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())),
+        }
+    }
+
+    /// Active projects and subtasks sorted by when they were last tracked
+    /// (most recent first); never-tracked ones follow in Track order.
+    #[cfg(target_os = "linux")]
+    fn bar_recent(&self) -> Vec<state::BarProject> {
+        let last_used = |id: u64| {
+            self.db
+                .entries
+                .iter()
+                .filter(|e| e.task_id == id)
+                .map(|e| e.end.unwrap_or(e.start).max(e.start))
+                .max()
+                .unwrap_or(0)
+        };
+        let mut rows: Vec<(i64, state::BarProject)> = Vec::new();
+        for task in self.active_projects() {
+            if rows.len() >= 24 {
+                break;
+            }
+            rows.push((
+                last_used(task.id),
+                self.bar_project(task.id, &task.name, false),
+            ));
+            for subtask in self.subtasks(task.id) {
+                if rows.len() >= 24 {
+                    break;
+                }
+                rows.push((
+                    last_used(subtask.id),
+                    self.bar_project(subtask.id, &subtask.name, true),
+                ));
+            }
+        }
+        // Stable sort: ties keep their Track order.
+        rows.sort_by_key(|(last, _)| std::cmp::Reverse(*last));
+        rows.into_iter().map(|(_, row)| row).collect()
     }
 
     fn set_window_visible(&mut self, ctx: &egui::Context, visible: bool) {
@@ -1500,21 +1527,8 @@ impl TrackerApp {
         }
     }
 
-    /// Sort top-level active (`archived == false`) or archived projects in place.
-    pub fn sort_projects(&mut self, archived: bool, sort: TaskSort) {
-        let slots: Vec<usize> = self
-            .db
-            .tasks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.parent_id.is_none() && t.archived == archived)
-            .map(|(i, _)| i)
-            .collect();
-        self.sort_slots(&slots, sort);
-    }
-
-    /// Sort all subtasks belonging to `parent_id` in place.
-    pub fn sort_subtasks(&mut self, parent_id: u64, sort: TaskSort) {
+    /// Sort all subtasks belonging to `parent_id` by name (A → Z) in place.
+    pub fn sort_subtasks_by_name(&mut self, parent_id: u64) {
         let slots: Vec<usize> = self
             .db
             .tasks
@@ -1523,48 +1537,18 @@ impl TrackerApp {
             .filter(|(_, t)| t.parent_id == Some(parent_id))
             .map(|(i, _)| i)
             .collect();
-        self.sort_slots(&slots, sort);
-    }
-
-    fn sort_slots(&mut self, slots: &[usize], sort: TaskSort) {
         if slots.len() < 2 {
             return;
         }
-        let now = now_ts();
-        let day = today();
-        let mut items: Vec<(Task, i64, i64)> = slots
-            .iter()
-            .map(|&idx| {
-                let t = self.db.tasks[idx].clone();
-                let today_s = self.combined_secs_on_day(t.id, day, now);
-                let total_s = self.combined_total_secs(t.id, now);
-                (t, today_s, total_s)
-            })
-            .collect();
-        items.sort_by(|(a, a_today, a_total), (b, b_today, b_total)| match sort {
-            TaskSort::NameAsc => a
-                .name
+        let mut items: Vec<Task> = slots.iter().map(|&i| self.db.tasks[i].clone()).collect();
+        items.sort_by(|a, b| {
+            a.name
                 .to_lowercase()
                 .cmp(&b.name.to_lowercase())
-                .then_with(|| a.id.cmp(&b.id)),
-            TaskSort::NameDesc => b
-                .name
-                .to_lowercase()
-                .cmp(&a.name.to_lowercase())
-                .then_with(|| a.id.cmp(&b.id)),
-            TaskSort::MostTrackedToday => b_today
-                .cmp(a_today)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.id.cmp(&b.id)),
-            TaskSort::MostTrackedTotal => b_total
-                .cmp(a_total)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.id.cmp(&b.id)),
-            TaskSort::OldestFirst => a.id.cmp(&b.id),
-            TaskSort::NewestFirst => b.id.cmp(&a.id),
+                .then_with(|| a.id.cmp(&b.id))
         });
-        for (slot_idx, (task, _, _)) in slots.iter().zip(items) {
-            self.db.tasks[*slot_idx] = task;
+        for (slot, task) in slots.iter().zip(items) {
+            self.db.tasks[*slot] = task;
         }
         self.persist();
     }
@@ -1675,24 +1659,6 @@ impl TrackerApp {
                 let d = day_of(e.start);
                 ids.contains(&e.task_id) && d >= from && d <= to
             })
-            .map(|e| e.duration_secs(now))
-            .sum()
-    }
-
-    /// Own + subtasks, across all time.
-    pub fn combined_total_secs(&self, task_id: u64, now: i64) -> i64 {
-        let mut ids = vec![task_id];
-        ids.extend(
-            self.db
-                .tasks
-                .iter()
-                .filter(|t| t.parent_id == Some(task_id))
-                .map(|t| t.id),
-        );
-        self.db
-            .entries
-            .iter()
-            .filter(|e| ids.contains(&e.task_id))
             .map(|e| e.duration_secs(now))
             .sum()
     }
@@ -2364,6 +2330,27 @@ mod tests {
         let old = app.db.tasks[3].id;
         app.set_archived(old, true);
 
+        // Tracked at different times: recent order is most recent first.
+        let base = now_ts();
+        let sub = app.subtasks(pid)[0].id;
+        let beta = app.db.tasks[2].id;
+        for (task_id, end) in [
+            (pid, base - 500),
+            (sub, base - 100),
+            (old, base - 10),
+            (beta, base - 300),
+        ] {
+            let eid = app.db.alloc_id();
+            app.db.entries.push(TimeEntry {
+                id: eid,
+                task_id,
+                start: end - 60,
+                end: Some(end),
+                paused_at: None,
+                paused_secs: 0,
+            });
+        }
+
         app.sync_bar_state();
         let st = bar_state(&app);
         assert!(!st.running);
@@ -2376,6 +2363,10 @@ mod tests {
         assert!(!parent.sub);
         assert!(parent.color.as_deref().is_some_and(|c| c.starts_with('#')));
         assert!(st.projects.iter().any(|p| p.sub && p.name == "Sub"));
+        let recent: Vec<u64> = st.recent.iter().map(|p| p.id).collect();
+        assert_eq!(recent, vec![sub, beta, pid]);
+        assert!(st.recent[0].sub);
+        assert!(!recent.contains(&old));
 
         // Re-syncing during the same idle stretch keeps its start time.
         app.sync_bar_state();
@@ -2762,7 +2753,7 @@ mod tests {
     }
 
     #[test]
-    fn reorder_and_sort_projects_and_subtasks() {
+    fn reorder_projects_and_sort_subtasks() {
         let (mut app, dir) = test_app("reorder");
         app.add_task("Charlie", None);
         app.add_task("Alpha", None);
@@ -2803,56 +2794,18 @@ mod tests {
         // Cannot reorder across different parents (subtask onto top-level project).
         assert!(!app.reorder_task(sb, c, false));
 
-        // Subtask reordering + sorting.
+        // Subtask reordering, then the right-click "sort subtasks" (A → Z).
         assert!(app.reorder_task(sb, sz, false));
-        let sub_names: Vec<String> = app.subtasks(a).into_iter().map(|t| t.name).collect();
-        assert_eq!(sub_names, vec!["Beta", "Zeta"]);
-        app.sort_subtasks(a, TaskSort::NameDesc);
-        let sub_names: Vec<String> = app.subtasks(a).into_iter().map(|t| t.name).collect();
-        assert_eq!(sub_names, vec!["Zeta", "Beta"]);
-        app.sort_subtasks(a, TaskSort::NameAsc);
-        let sub_names: Vec<String> = app.subtasks(a).into_iter().map(|t| t.name).collect();
-        assert_eq!(sub_names, vec!["Beta", "Zeta"]);
+        let sub_names = |app: &TrackerApp| -> Vec<String> {
+            app.subtasks(a).into_iter().map(|t| t.name).collect()
+        };
+        assert_eq!(sub_names(&app), vec!["Beta", "Zeta"]);
+        assert!(app.reorder_task(sb, sz, true));
+        assert_eq!(sub_names(&app), vec!["Zeta", "Beta"]);
+        app.sort_subtasks_by_name(a);
+        assert_eq!(sub_names(&app), vec!["Beta", "Zeta"]);
 
-        // Add tracked time so MostTrackedToday/Total sorts can be verified.
-        // Anchor at local noon so the entries stay "today" at any hour.
-        let day = today();
-        let now = Local
-            .from_local_datetime(&day.and_hms_opt(12, 0, 0).unwrap())
-            .earliest()
-            .unwrap()
-            .timestamp();
-        app.db.entries.push(TimeEntry {
-            id: 901,
-            task_id: c,
-            start: now - 3600,
-            end: Some(now - 600),
-            paused_at: None,
-            paused_secs: 0,
-        });
-        app.db.entries.push(TimeEntry {
-            id: 902,
-            task_id: sz,
-            start: now - 7200,
-            end: Some(now - 1200),
-            paused_at: None,
-            paused_secs: 0,
-        });
-        // Alpha (via subtask Zeta: 6000s) > Charlie (3000s) > Bravo (0s).
-        app.sort_projects(false, TaskSort::MostTrackedToday);
-        assert_eq!(names(&app), vec!["Alpha", "Charlie", "Bravo"]);
-
-        // Name Z->A, then NewestFirst / OldestFirst, and verify persistence after reload.
-        app.sort_projects(false, TaskSort::NameDesc);
-        assert_eq!(names(&app), vec!["Charlie", "Bravo", "Alpha"]);
-        app.sort_projects(false, TaskSort::NewestFirst);
-        assert_eq!(names(&app), vec!["Bravo", "Alpha", "Charlie"]);
-        app.sort_projects(false, TaskSort::OldestFirst);
-        assert_eq!(names(&app), vec!["Charlie", "Alpha", "Bravo"]);
-
-        app.sort_projects(false, TaskSort::NameAsc);
-        assert_eq!(names(&app), vec!["Alpha", "Bravo", "Charlie"]);
-
+        // Order and subtask sort survive a reload from disk.
         let reloaded = Db::load(&app.data_path);
         let mut reloaded_app = app;
         reloaded_app.db = reloaded;
@@ -2862,8 +2815,21 @@ mod tests {
                 .into_iter()
                 .map(|t| t.name)
                 .collect::<Vec<_>>(),
-            vec!["Alpha", "Bravo", "Charlie"]
+            vec!["Alpha", "Charlie", "Bravo"]
         );
+        let alpha_id = reloaded_app
+            .db
+            .tasks
+            .iter()
+            .find(|t| t.name == "Alpha")
+            .unwrap()
+            .id;
+        let subs: Vec<String> = reloaded_app
+            .subtasks(alpha_id)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(subs, vec!["Beta", "Zeta"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

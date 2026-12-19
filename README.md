@@ -8,7 +8,7 @@ small platform differences.
 
 ## Features
 - Projects + subtasks — add, **rename**, **drag-and-drop reorder** (move to
-  top, bottom, or anywhere), **sort** (name, tracked time, created order),
+  top, bottom, or anywhere; right-click a row for the arrange menu),
   **complete**, **archive**/unarchive, delete (archived projects hide from
   Track but keep their Log & Stats history)
 - One active timer at a time (starting another auto-stops the current one),
@@ -41,7 +41,9 @@ small platform differences.
   a small timer icon with the live `HH:MM:SS` while a timer runs, a paused
   timer glyph with the frozen time while paused, and just the icon when idle.
   Clicking it while a timer is active opens a popup with **Pause / Resume**,
-  **Stop**, and **Open tracker**; clicking while idle opens the tracker;
+  **Stop**, and **Open tracker**; clicking while idle opens a **recent
+  projects** popup (most recently tracked first) — pick a project to start
+  its normal timer, or press **Open tracker** to open the whole app;
   **right-click** stops the timer. No separate mini-timer window is used on
   Omarchy.
 - **Record-time reminder**: after five minutes with no timer running, the bar

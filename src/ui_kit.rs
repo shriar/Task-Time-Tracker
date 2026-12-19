@@ -3,7 +3,7 @@ use eframe::egui::{
     SetOpenCommand, Stroke, Ui,
 };
 
-use crate::app::{MovePos, TaskSort};
+use crate::app::MovePos;
 use crate::theme::Palette;
 
 /// Shared horizontal inset for the top bar, page content and footer.
@@ -595,31 +595,6 @@ fn menu_item(ui: &mut Ui, p: &Palette, label: &str, enabled: bool) -> bool {
         resp.clicked()
     })
     .inner
-}
-
-/// Header `Sort ▾` menu button for Track and Projects tabs.
-pub fn sort_menu_button(ui: &mut Ui, p: &Palette, modal_open: bool) -> Option<TaskSort> {
-    let btn = button(ui, p, "Sort ▾", 0.0).on_hover_text("Sort projects");
-    if modal_open {
-        return None;
-    }
-    let mut picked = None;
-    Popup::menu(&btn).frame(menu_frame(p)).show(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        for (label, sort) in [
-            ("Name (A → Z)", TaskSort::NameAsc),
-            ("Name (Z → A)", TaskSort::NameDesc),
-            ("Most tracked today", TaskSort::MostTrackedToday),
-            ("Most tracked total", TaskSort::MostTrackedTotal),
-            ("Oldest first", TaskSort::OldestFirst),
-            ("Newest first", TaskSort::NewestFirst),
-        ] {
-            if menu_item(ui, p, label, true) {
-                picked = Some(sort);
-            }
-        }
-    });
-    picked
 }
 
 /// Wire drag-and-drop, grip cursor/tooltip, and the arrange popup menu onto a row.

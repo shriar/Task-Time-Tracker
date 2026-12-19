@@ -128,7 +128,7 @@ Usage:
   task-time-tracker resume       Resume a paused timer
   task-time-tracker stop         Stop the running or paused timer
   task-time-tracker pomodoro <id> [minutes]
-                                 Start a pomodoro (default 25 minutes) on a project
+                                 Start a pomodoro countdown on a project (default 25 minutes)
   task-time-tracker start <id>   Start a timer for a project (bar reminder)
   task-time-tracker log          Open the Log tab with the Add entry dialog
   task-time-tracker quit         Quit the running app (stops its timer)

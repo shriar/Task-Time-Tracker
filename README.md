@@ -17,12 +17,12 @@ small platform differences.
 - Pausing freezes the elapsed time without ending the session; resuming skips
   the paused interval so totals and charts only count tracked time
 - **Pomodoro** — click the stopwatch button on any project or subtask row to
-  pick the focus length (default 25 minutes, presets 15/25/45/60, any custom
-  1–180). The project is tracked during focus; when the countdown ends the
-  entry closes at that exact time and a 5 minute untracked break begins. The
-  top bar shows the focus countdown with Pause / Resume and Stop, then the
-  break countdown with Skip break; desktop notifications announce both
-  transitions. From the CLI: `task-time-tracker pomodoro <id> [minutes]`.
+  pick a countdown length (default 25 minutes, presets 15/25/45/60, any custom
+  1–180). The project is tracked while the countdown runs, with Pause /
+  Resume and Stop in the top bar. When the countdown reaches 00:00 a desktop
+  notification **"Pomodoro time is completed"** pops up for 10 seconds and
+  vanishes by itself; nothing stops — the project simply keeps being tracked
+  as a normal elapsed timer. From the CLI: `task-time-tracker pomodoro <id> [minutes]`.
 - Live elapsed counter, per-project today + average, progress bars
 - **Track / Log / Stats / Projects** tabs, 7-day / 30-day charts, plus a
   time-by-project pie chart and project averages on Stats
@@ -49,10 +49,10 @@ small platform differences.
   subtasks. Click one to start its timer, **Log time…** to fill in a manual
   entry, or **×** to close it. The reminder is passive (never takes keyboard
   focus) and stays on screen until a timer starts or you close it.
-- **Pomodoro in the bar**: during a focus block the timer shows the countdown
-  (click for Pause / Resume, Stop, and Open tracker); during a break it shows
-  the coffee icon and break countdown (click for Skip break). The idle
-  reminder stays quiet while a pomodoro is running.
+- **Pomodoro in the bar**: during a pomodoro countdown the timer shows the
+  remaining time (click for Pause / Resume, Stop, and Open tracker). When it
+  finishes, the bar returns to the normal elapsed timer; tracking never stops.
+  The idle reminder stays quiet while any timer is active.
 
   ![Timer in the Omarchy top bar](screenshot/bar.png)
 - **Follows the desktop theme live**: colors come from

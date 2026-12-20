@@ -107,6 +107,14 @@ pub struct TrackerApp {
     /// active. Drives the bar's record-time reminder.
     #[cfg(target_os = "linux")]
     pub idle_since: Option<i64>,
+    /// Last remembered floating window size, the latest floating/size
+    /// observation, and when Hyprland was last asked about it.
+    #[cfg(target_os = "linux")]
+    pub window_size_saved: Option<(i64, i64)>,
+    #[cfg(target_os = "linux")]
+    pub window_obs: Option<(bool, i64, i64)>,
+    #[cfg(target_os = "linux")]
+    pub window_size_checked: Option<std::time::Instant>,
 }
 
 impl TrackerApp {
@@ -177,6 +185,13 @@ impl TrackerApp {
             state_path: state::state_path(),
             #[cfg(target_os = "linux")]
             idle_since: None,
+            #[cfg(target_os = "linux")]
+            window_size_saved: crate::store::load_window_size()
+                .map(|(w, h)| (i64::from(w), i64::from(h))),
+            #[cfg(target_os = "linux")]
+            window_obs: None,
+            #[cfg(target_os = "linux")]
+            window_size_checked: None,
         };
         #[cfg(target_os = "linux")]
         let mut app = app;
@@ -224,6 +239,43 @@ impl TrackerApp {
         self.db.save(&self.data_path);
         #[cfg(target_os = "linux")]
         self.sync_bar_state();
+    }
+
+    /// Keep the floating window at the size the user chose: remember resizes,
+    /// restore the saved size when it opens or floats again, and leave a tiled
+    /// window's size to the compositor.
+    #[cfg(target_os = "linux")]
+    fn sync_floating_window_size(&mut self) {
+        if self.window_hidden {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if let Some(last) = self.window_size_checked
+            && now.duration_since(last) < std::time::Duration::from_millis(600)
+        {
+            return;
+        }
+        self.window_size_checked = Some(now);
+        let Some(state) = crate::hypr::window_state() else {
+            return;
+        };
+        if state.width <= 0 || state.height <= 0 {
+            return;
+        }
+        let size = (state.width, state.height);
+        let prev = self
+            .window_obs
+            .replace((state.floating, state.width, state.height));
+        match window_size_action(self.window_size_saved, prev, state.floating, size) {
+            WindowSizeAction::None => {}
+            WindowSizeAction::Remember(w, h) => {
+                self.window_size_saved = Some((w, h));
+                crate::store::save_window_size(w as u32, h as u32);
+            }
+            WindowSizeAction::Enforce(w, h) => {
+                crate::hypr::set_floating_size(w, h);
+            }
+        }
     }
 
     /// Publish the bar state: the active timer, or an idle state carrying the
@@ -349,6 +401,8 @@ impl TrackerApp {
         #[cfg(target_os = "linux")]
         if visible {
             crate::hypr::show_window();
+            // Re-check the floating size once it is back on screen.
+            self.window_obs = None;
         } else {
             crate::hypr::hide_window();
         }
@@ -1747,6 +1801,8 @@ impl eframe::App for TrackerApp {
             }
         }
         #[cfg(target_os = "linux")]
+        self.sync_floating_window_size();
+        #[cfg(target_os = "linux")]
         {
             if let Some(rx) = &self.theme_rx {
                 let mut latest = None;
@@ -2124,6 +2180,48 @@ fn running_chip(
         });
 }
 
+/// What to do about the app window's floating size on this observation.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowSizeAction {
+    None,
+    Remember(i64, i64),
+    Enforce(i64, i64),
+}
+
+/// Decide whether a fresh Hyprland observation (`floating`, `size`) should
+/// remember a user resize, restore the saved floating size, or leave things be.
+#[cfg(target_os = "linux")]
+fn window_size_action(
+    saved: Option<(i64, i64)>,
+    prev: Option<(bool, i64, i64)>,
+    floating: bool,
+    size: (i64, i64),
+) -> WindowSizeAction {
+    if !floating {
+        // Tiled: the compositor owns the size; keep the remembered floating one.
+        return WindowSizeAction::None;
+    }
+    match prev {
+        Some((true, pw, ph)) => {
+            // Still floating: a new size is a resize to remember, unless it is
+            // just the saved size our own enforcement asked for.
+            if (pw, ph) != size && saved != Some(size) {
+                WindowSizeAction::Remember(size.0, size.1)
+            } else {
+                WindowSizeAction::None
+            }
+        }
+        // Opened, shown, or just floated: restore the remembered size if any;
+        // with none yet, adopt the size the window got while floating.
+        _ => match saved {
+            Some(s) if s != size => WindowSizeAction::Enforce(s.0, s.1),
+            Some(_) => WindowSizeAction::None,
+            None => WindowSizeAction::Remember(size.0, size.1),
+        },
+    }
+}
+
 /// Send a desktop notification about a finished pomodoro, auto-dismissed after
 /// ten seconds. Runs detached so the UI thread never waits on the daemon.
 fn notify(summary: &str, body: &str, glyph: &str) {
@@ -2223,6 +2321,12 @@ mod tests {
             state_path: dir.join("state/state.json"),
             #[cfg(target_os = "linux")]
             idle_since: None,
+            #[cfg(target_os = "linux")]
+            window_size_saved: None,
+            #[cfg(target_os = "linux")]
+            window_obs: None,
+            #[cfg(target_os = "linux")]
+            window_size_checked: None,
         };
         (app, dir)
     }
@@ -2384,6 +2488,55 @@ mod tests {
         assert!(st.idle_since.is_some());
         assert!(st.projects.iter().any(|p| p.id == pid));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn floating_window_size_remembers_and_restores() {
+        use WindowSizeAction::{Enforce, None as Skip, Remember};
+        // Tiled sizes are ignored, even when the window previously floated.
+        assert_eq!(
+            window_size_action(Some((520, 532)), Some((true, 520, 532)), false, (1536, 840)),
+            Skip
+        );
+        // First ever floating observation is adopted.
+        assert_eq!(
+            window_size_action(None, None, true, (760, 640)),
+            Remember(760, 640)
+        );
+        // A saved size is restored whenever the window opens or floats again.
+        assert_eq!(
+            window_size_action(Some((520, 532)), None, true, (760, 640)),
+            Enforce(520, 532)
+        );
+        assert_eq!(
+            window_size_action(Some((520, 532)), Some((false, 1536, 840)), true, (760, 640)),
+            Enforce(520, 532)
+        );
+        // Same size needs no work.
+        assert_eq!(
+            window_size_action(Some((520, 532)), None, true, (520, 532)),
+            Skip
+        );
+        assert_eq!(
+            window_size_action(Some((520, 532)), Some((false, 1536, 840)), true, (520, 532)),
+            Skip
+        );
+        // Resizing while floating updates the remembered size.
+        assert_eq!(
+            window_size_action(Some((520, 532)), Some((true, 520, 532)), true, (600, 700)),
+            Remember(600, 700)
+        );
+        // The resize our own enforcement triggered is not re-saved or fought.
+        assert_eq!(
+            window_size_action(Some((520, 532)), Some((true, 760, 640)), true, (520, 532)),
+            Skip
+        );
+        // Floating for the first time with no saved size adopts that size.
+        assert_eq!(
+            window_size_action(None, Some((false, 1536, 840)), true, (700, 600)),
+            Remember(700, 600)
+        );
     }
 
     #[cfg(target_os = "linux")]

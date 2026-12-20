@@ -329,12 +329,18 @@ fn print_status(json: bool) {
 }
 
 fn run_gui() {
+    let viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("Task Time Tracker")
+        .with_app_id("task-time-tracker")
+        .with_inner_size([760.0, 640.0])
+        .with_min_inner_size([520.0, 420.0]);
+    #[cfg(target_os = "linux")]
+    let viewport = match store::load_window_size() {
+        Some((width, height)) => viewport.with_inner_size([width as f32, height as f32]),
+        None => viewport,
+    };
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Task Time Tracker")
-            .with_app_id("task-time-tracker")
-            .with_inner_size([760.0, 640.0])
-            .with_min_inner_size([520.0, 420.0]),
+        viewport,
         ..Default::default()
     };
     let _ = eframe::run_native(

@@ -122,10 +122,62 @@ fn migrate_portable_data(target: &Path) {
     }
 }
 
+/// Remembered size of the floating app window (Omarchy/Hyprland).
+#[cfg(target_os = "linux")]
+pub fn window_size_path() -> PathBuf {
+    let data = data_path();
+    let dir = data
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(data_dir);
+    dir.join("window_size.json")
+}
+
+#[cfg(target_os = "linux")]
+fn window_size_from_json(text: &str) -> Option<(u32, u32)> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let width = u32::try_from(value.get("width")?.as_u64()?).ok()?;
+    let height = u32::try_from(value.get("height")?.as_u64()?).ok()?;
+    // Ignore corrupt or absurd values; the viewport's own minimums also apply.
+    if (320..=8000).contains(&width) && (240..=8000).contains(&height) {
+        Some((width, height))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn load_window_size() -> Option<(u32, u32)> {
+    window_size_from_json(&fs::read_to_string(window_size_path()).ok()?)
+}
+
+#[cfg(target_os = "linux")]
+pub fn save_window_size(width: u32, height: u32) {
+    let text = serde_json::json!({ "width": width, "height": height }).to_string();
+    let _ = crate::state::write_atomic(&window_size_path(), &text);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::now_ts;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_window_size_and_rejects_bad_values() {
+        assert_eq!(
+            window_size_from_json(r#"{"width":520,"height":532}"#),
+            Some((520, 532))
+        );
+        assert_eq!(window_size_from_json(r#"{"width":10,"height":532}"#), None);
+        assert_eq!(
+            window_size_from_json(r#"{"width":99999,"height":532}"#),
+            None
+        );
+        assert_eq!(window_size_from_json(r#"{"width":"520"}"#), None);
+        assert_eq!(window_size_from_json("not json"), None);
+    }
 
     #[test]
     fn saves_and_loads_atomically() {

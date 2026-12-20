@@ -57,6 +57,42 @@ fn focused_workspace() -> i64 {
         .unwrap_or(1)
 }
 
+/// Current floating flag and logical client size of our own window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowState {
+    pub floating: bool,
+    pub width: i64,
+    pub height: i64,
+}
+
+/// Read whether our window is floating and how big it is right now.
+pub fn window_state() -> Option<WindowState> {
+    let text = hyprctl(&["clients", "-j"])?;
+    let clients: Vec<Value> = serde_json::from_str(&text).ok()?;
+    let pid = u64::from(std::process::id());
+    let window = clients
+        .into_iter()
+        .find(|c| c.get("pid").and_then(Value::as_u64) == Some(pid))?;
+    Some(WindowState {
+        floating: window
+            .get("floating")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        width: window.pointer("/size/0")?.as_i64()?,
+        height: window.pointer("/size/1")?.as_i64()?,
+    })
+}
+
+/// Resize our window to the remembered floating size.
+pub fn set_floating_size(width: i64, height: i64) -> bool {
+    let Some((address, _)) = own_window() else {
+        return false;
+    };
+    dispatch(&format!(
+        "hl.dsp.window.resize({{ window = \"address:{address}\", x = {width}, y = {height} }})"
+    ))
+}
+
 /// Hide the app window on a private special workspace while keeping the
 /// process (and any running timer) alive.
 pub fn hide_window() -> bool {

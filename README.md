@@ -61,6 +61,10 @@ small platform differences.
   `~/.local/state/omarchy/current/theme/colors.toml` (dark and light themes),
   text size from `shell.toml`'s `base-size` (with the user's own
   `~/.config/omarchy/shell.toml` override), and the app watches for changes.
+- **Keeps its floating window size**: resizing the floating window is
+  remembered in `window_size.json` next to the data file and restored when the
+  app starts, comes back from Hide, or is switched from tiled to floating.
+  Tiled sizing is left to the compositor.
 - Single instance: launching again (or clicking the bar timer) focuses the
   existing window.
 

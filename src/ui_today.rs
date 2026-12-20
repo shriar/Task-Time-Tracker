@@ -137,6 +137,14 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
+        // Keep a clear lane on the right for the floating scroll bar so it
+        // doesn't draw over card borders.
+        .content_margin(egui::Margin {
+            left: 0,
+            right: 8,
+            top: 0,
+            bottom: 0,
+        })
         .show(ui, |ui| {
             drag_autoscroll(ui);
             card(&p)
@@ -263,6 +271,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                                 {
                                     app.sub_for = Some(task.id);
                                     app.sub_name.clear();
+                                    app.focus_sub = true;
                                 }
                             })
                             .response
@@ -341,6 +350,10 @@ fn add_subtask_row(
             [field_w, cols.row_h],
             egui::TextEdit::singleline(&mut app.sub_name).hint_text("Subtask name"),
         );
+        if app.focus_sub {
+            resp.request_focus();
+            app.focus_sub = false;
+        }
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.add_space(6.0);
         let add_clicked = styled_button(
@@ -443,140 +456,153 @@ fn row(
     let mut clicked: Option<RowAction> = None;
     let mut grip_rect = egui::Rect::NOTHING;
     let mut buttons_left = f32::INFINITY;
-    let resp = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.set_min_width(ui.available_width());
-        ui.allocate_ui_with_layout(
-            egui::vec2(cols.name_w, cols.row_h),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_min_size(egui::vec2(cols.name_w, cols.row_h));
-                if info.is_sub {
-                    ui.add_space(INDENT);
-                    ui.add_sized(
-                        [TREE_W, cols.row_h],
-                        egui::Label::new(RichText::new("└").size(p.small()).color(p.faint))
-                            .selectable(false),
-                    );
-                    ui.add_space(SUB_BAR_W + SUB_GRIP_LEFT);
-                } else {
-                    ui.add_space(ACCENT_W + GRIP_LEFT);
+    let row_fill = if info.is_dragged {
+        p.soft_accent()
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let resp = egui::Frame::new()
+        .fill(row_fill)
+        .corner_radius(egui::CornerRadius::same(6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.set_min_width(ui.available_width());
+                ui.allocate_ui_with_layout(
+                    egui::vec2(cols.name_w, cols.row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_size(egui::vec2(cols.name_w, cols.row_h));
+                        if info.is_sub {
+                            ui.add_space(INDENT);
+                            ui.add_sized(
+                                [TREE_W, cols.row_h],
+                                egui::Label::new(RichText::new("└").size(p.small()).color(p.faint))
+                                    .selectable(false),
+                            );
+                            ui.add_space(SUB_BAR_W + SUB_GRIP_LEFT);
+                        } else {
+                            ui.add_space(ACCENT_W + GRIP_LEFT);
+                        }
+                        let (g_rect, _) = ui.allocate_exact_size(
+                            egui::vec2(GRIP_W, cols.row_h),
+                            egui::Sense::hover(),
+                        );
+                        grip_rect = g_rect;
+                        ui.add_space(if info.is_sub {
+                            SUB_GRIP_RIGHT
+                        } else {
+                            GRIP_RIGHT
+                        });
+                        let text = if info.is_sub {
+                            RichText::new(info.name)
+                        } else {
+                            RichText::new(info.name).strong()
+                        };
+                        ui.add(egui::Label::new(text).truncate().selectable(false));
+                    },
+                );
+                progress_bar(ui, info.frac, info.color, p.soft_track(), cols.bar_w);
+                ui.add_space(STAT_GAP);
+                let mut stat_text = RichText::new(info.stat).size(p.small());
+                match info.live {
+                    Some(LiveState::Running) => stat_text = stat_text.strong().color(p.accent),
+                    Some(LiveState::Paused) => stat_text = stat_text.strong().color(p.dim),
+                    None => stat_text = stat_text.color(p.dim),
                 }
-                let (g_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(GRIP_W, cols.row_h), egui::Sense::hover());
-                grip_rect = g_rect;
-                ui.add_space(if info.is_sub {
-                    SUB_GRIP_RIGHT
-                } else {
-                    GRIP_RIGHT
-                });
-                let text = if info.is_sub {
-                    RichText::new(info.name)
-                } else {
-                    RichText::new(info.name).strong()
-                };
-                ui.add(egui::Label::new(text).truncate().selectable(false));
-            },
-        );
-        progress_bar(ui, info.frac, info.color, p.soft_track(), cols.bar_w);
-        ui.add_space(STAT_GAP);
-        let mut stat_text = RichText::new(info.stat).size(p.small());
-        match info.live {
-            Some(LiveState::Running) => stat_text = stat_text.strong().color(p.accent),
-            Some(LiveState::Paused) => stat_text = stat_text.strong().color(p.dim),
-            None => stat_text = stat_text.color(p.dim),
-        }
-        ui.add(egui::Label::new(stat_text).selectable(false));
-        let buttons_resp = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = ACTION_GAP;
-            if icon_action(
-                ui,
-                p,
-                "✓",
-                "Complete (moves to archive)",
-                cols.action_w,
-                cols.row_h,
-                Kind::Ghost,
-            ) {
-                clicked = Some(RowAction::Complete);
-            }
-            match info.live {
-                Some(LiveState::Running) => {
-                    if icon_action(
-                        ui,
-                        p,
-                        "■",
-                        "Stop timer",
-                        cols.action_w,
-                        cols.row_h,
-                        Kind::SoftAccent,
-                    ) {
-                        clicked = Some(RowAction::Stop);
-                    }
-                    if icon_action(
-                        ui,
-                        p,
-                        "⏸",
-                        "Pause timer",
-                        cols.action_w,
-                        cols.row_h,
-                        Kind::SoftAccent,
-                    ) {
-                        clicked = Some(RowAction::Pause);
-                    }
-                }
-                Some(LiveState::Paused) => {
-                    if icon_action(
-                        ui,
-                        p,
-                        "■",
-                        "Stop timer",
-                        cols.action_w,
-                        cols.row_h,
-                        Kind::SoftAccent,
-                    ) {
-                        clicked = Some(RowAction::Stop);
-                    }
-                    if icon_action(
-                        ui,
-                        p,
-                        "▶",
-                        "Resume timer",
-                        cols.action_w,
-                        cols.row_h,
-                        Kind::SoftAccent,
-                    ) {
-                        clicked = Some(RowAction::Resume);
-                    }
-                }
-                None => {
-                    if icon_action(
-                        ui,
-                        p,
-                        "▶",
-                        "Start",
-                        cols.action_w,
-                        cols.row_h,
-                        Kind::AccentGhost,
-                    ) {
-                        clicked = Some(RowAction::Start);
-                    }
-                    if icon_action(
-                        ui,
-                        p,
-                        "󱎫",
-                        "Start pomodoro…",
-                        cols.action_w,
-                        cols.row_h,
-                        Kind::AccentGhost,
-                    ) {
-                        clicked = Some(RowAction::Pomodoro);
-                    }
-                }
-            }
+                ui.add(egui::Label::new(stat_text).selectable(false));
+                let buttons_resp =
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = ACTION_GAP;
+                        if icon_action(
+                            ui,
+                            p,
+                            "✓",
+                            "Complete (moves to archive)",
+                            cols.action_w,
+                            cols.row_h,
+                            Kind::Ghost,
+                        ) {
+                            clicked = Some(RowAction::Complete);
+                        }
+                        match info.live {
+                            Some(LiveState::Running) => {
+                                if icon_action(
+                                    ui,
+                                    p,
+                                    "■",
+                                    "Stop timer",
+                                    cols.action_w,
+                                    cols.row_h,
+                                    Kind::SoftAccent,
+                                ) {
+                                    clicked = Some(RowAction::Stop);
+                                }
+                                if icon_action(
+                                    ui,
+                                    p,
+                                    "⏸",
+                                    "Pause timer",
+                                    cols.action_w,
+                                    cols.row_h,
+                                    Kind::SoftAccent,
+                                ) {
+                                    clicked = Some(RowAction::Pause);
+                                }
+                            }
+                            Some(LiveState::Paused) => {
+                                if icon_action(
+                                    ui,
+                                    p,
+                                    "■",
+                                    "Stop timer",
+                                    cols.action_w,
+                                    cols.row_h,
+                                    Kind::SoftAccent,
+                                ) {
+                                    clicked = Some(RowAction::Stop);
+                                }
+                                if icon_action(
+                                    ui,
+                                    p,
+                                    "▶",
+                                    "Resume timer",
+                                    cols.action_w,
+                                    cols.row_h,
+                                    Kind::SoftAccent,
+                                ) {
+                                    clicked = Some(RowAction::Resume);
+                                }
+                            }
+                            None => {
+                                if icon_action(
+                                    ui,
+                                    p,
+                                    "▶",
+                                    "Start",
+                                    cols.action_w,
+                                    cols.row_h,
+                                    Kind::AccentGhost,
+                                ) {
+                                    clicked = Some(RowAction::Start);
+                                }
+                                if icon_action(
+                                    ui,
+                                    p,
+                                    "󱎫",
+                                    "Start pomodoro…",
+                                    cols.action_w,
+                                    cols.row_h,
+                                    Kind::AccentGhost,
+                                ) {
+                                    clicked = Some(RowAction::Pomodoro);
+                                }
+                            }
+                        }
+                    });
+                buttons_left = buttons_resp.response.rect.left();
+            });
         });
-        buttons_left = buttons_resp.response.rect.left();
-    });
 
     match clicked {
         Some(RowAction::Complete) => app.complete_task(info.id),
@@ -614,10 +640,6 @@ fn row(
         info.modal_open,
     );
 
-    if info.is_dragged {
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(6), p.soft_accent());
-    }
     if info.siblings_len > 1 {
         let grip_color = if info.is_dragged {
             p.accent

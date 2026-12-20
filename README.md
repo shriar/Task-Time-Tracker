@@ -9,8 +9,9 @@ small platform differences.
 ## Features
 - Projects + subtasks — add, **rename**, **drag-and-drop reorder** (move to
   top, bottom, or anywhere; right-click a row for the arrange menu),
-  **complete**, **archive**/unarchive, delete (archived projects hide from
-  Track but keep their Log & Stats history)
+  **complete**, **archive**/unarchive, delete (with a confirmation listing the
+  affected subtasks and logged time; archived projects hide from Track but
+  keep their Log & Stats history)
 - One active timer at a time (starting another auto-stops the current one),
   with **Pause / Resume** and **Stop** from the live row, the top bar, the
   mini timer, and the Omarchy bar timer popup

@@ -19,6 +19,7 @@ pub enum Kind {
     SoftAccent,
     AccentGhost,
     Danger,
+    DangerConfirm,
 }
 
 struct Look {
@@ -92,6 +93,18 @@ fn look(p: &Palette, kind: Kind) -> Look {
             stroke: transparent,
             hover_stroke: transparent,
             fg: p.mix(p.dim, p.red, 0.55),
+            hover_fg: p.red,
+            active_fg: p.red,
+        },
+        // Confirm button inside a destructive dialog: unmistakably red while
+        // still matching the quiet rounded style of the other controls.
+        Kind::DangerConfirm => Look {
+            fill: p.soft_red(),
+            hover: p.mix(p.card(), p.red, 0.26),
+            active: p.mix(p.card(), p.red, 0.34),
+            stroke: p.mix(p.card(), p.red, 0.45),
+            hover_stroke: p.mix(p.card(), p.red, 0.70),
+            fg: p.red,
             hover_fg: p.red,
             active_fg: p.red,
         },
@@ -193,6 +206,18 @@ pub fn danger_button(
         height,
         egui::vec2(10.0, 2.0),
         Kind::Danger,
+    )
+}
+
+pub fn danger_confirm_button(ui: &mut Ui, p: &Palette, text: &str, min_width: f32) -> Response {
+    styled_button(
+        ui,
+        p,
+        text,
+        min_width,
+        CONTROL_HEIGHT,
+        egui::vec2(14.0, 4.0),
+        Kind::DangerConfirm,
     )
 }
 

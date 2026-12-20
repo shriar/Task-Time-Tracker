@@ -40,6 +40,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
     let p = app.palette.clone();
     let now = now_ts();
     let day = app.history_date;
+    let today_date = today();
     let date_label = day.format("%b %d, %Y").to_string();
     let tops = app.all_projects();
     let total = app.day_total(day, now);
@@ -62,42 +63,45 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
+        // Keep a clear lane on the right for the floating scroll bar so it
+        // doesn't draw over card borders.
+        .content_margin(egui::Margin {
+            left: 0,
+            right: 8,
+            top: 0,
+            bottom: 0,
+        })
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Log");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let today_clicked = if day == today() {
-                        ghost_button(ui, &p, "Today", 66.0, CONTROL_HEIGHT).clicked()
-                    } else {
-                        soft_button(ui, &p, "Today", 66.0, CONTROL_HEIGHT).clicked()
-                    };
-                    if today_clicked {
-                        app.history_date = today();
+                    if day != today_date
+                        && soft_button(ui, &p, "Today", 66.0, CONTROL_HEIGHT)
+                            .on_hover_text("Jump to today")
+                            .clicked()
+                    {
+                        app.history_date = today_date;
                     }
-                    if icon_action(
+                    let can_next = day < today_date;
+                    if nav_arrow(
                         ui,
                         &p,
                         "▶",
-                        "Next day",
-                        CONTROL_HEIGHT,
-                        CONTROL_HEIGHT,
-                        Kind::Ghost,
+                        if can_next {
+                            "Next day"
+                        } else {
+                            "Already on today"
+                        },
+                        can_next,
                     ) && let Some(d) = app.history_date.succ_opt()
-                        && d <= today()
+                        && d <= today_date
                     {
                         app.history_date = d;
                     }
-                    ui.label(RichText::new(date_label).strong());
-                    if icon_action(
-                        ui,
-                        &p,
-                        "◀",
-                        "Previous day",
-                        CONTROL_HEIGHT,
-                        CONTROL_HEIGHT,
-                        Kind::Ghost,
-                    ) && let Some(d) = app.history_date.pred_opt()
+                    ui.label(RichText::new(&date_label).strong());
+                    if nav_arrow(ui, &p, "◀", "Previous day", true)
+                        && let Some(d) = app.history_date.pred_opt()
                     {
                         app.history_date = d;
                     }
@@ -343,6 +347,33 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
         });
 }
 
+/// Square day navigation arrow; a faint, non-clickable glyph at the ends.
+fn nav_arrow(ui: &mut Ui, p: &Palette, icon: &str, tip: &str, enabled: bool) -> bool {
+    if enabled {
+        return icon_action(
+            ui,
+            p,
+            icon,
+            tip,
+            CONTROL_HEIGHT,
+            CONTROL_HEIGHT,
+            Kind::Ghost,
+        );
+    }
+    ui.scope(|ui| {
+        ui.style_mut().spacing.button_padding = egui::vec2(0.0, 0.0);
+        ui.add_enabled(
+            false,
+            egui::Button::new(RichText::new(icon).color(p.faint))
+                .frame(false)
+                .min_size(egui::vec2(CONTROL_HEIGHT, CONTROL_HEIGHT)),
+        )
+        .on_hover_text(tip)
+    })
+    .inner
+    .clicked()
+}
+
 fn entry_time_range(entry: &TimeEntry) -> String {
     let start = format_clock(entry.start);
     match entry.end {
@@ -361,13 +392,57 @@ fn entry_time_range(entry: &TimeEntry) -> String {
 }
 
 fn entries_card(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, entries: &[TimeEntry], now: i64) {
-    let scale = p.text_scale;
-    let row_h = (26.0 * scale).clamp(24.0, 32.0);
-    let action_h = (24.0 * scale).clamp(22.0, 28.0);
-    let head_h = (p.small() + 8.0).max(20.0);
-
     let mut sorted: Vec<TimeEntry> = entries.to_vec();
     sorted.sort_by_key(|e| (e.start, e.id));
+
+    struct EntryRow {
+        id: u64,
+        label: String,
+        is_sub: bool,
+        archived: bool,
+        running: bool,
+        paused: bool,
+        color: Color32,
+        range: String,
+        duration: String,
+    }
+    let rows: Vec<EntryRow> = sorted
+        .iter()
+        .map(|entry| {
+            let running = entry.is_running();
+            let paused = entry.is_paused();
+            let active = entry.is_active();
+            let task = app.db.tasks.iter().find(|t| t.id == entry.task_id);
+            let (label, is_sub, archived) = match task {
+                Some(t) => {
+                    let parent = t
+                        .parent_id
+                        .and_then(|pid| app.db.tasks.iter().find(|p| p.id == pid));
+                    let label = match parent {
+                        Some(parent) => format!("{} / {}", parent.name, t.name),
+                        None => t.name.clone(),
+                    };
+                    (label, t.parent_id.is_some(), t.archived)
+                }
+                None => ("(deleted)".to_owned(), false, false),
+            };
+            EntryRow {
+                id: entry.id,
+                label,
+                is_sub,
+                archived,
+                running,
+                paused,
+                color: p.task_color(entry.task_id),
+                range: entry_time_range(entry),
+                duration: if active {
+                    format_hms(entry.duration_secs(now))
+                } else {
+                    format_hm(entry.duration_secs(now))
+                },
+            }
+        })
+        .collect();
 
     card(p)
         .inner_margin(Margin {
@@ -381,21 +456,23 @@ fn entries_card(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, entries: &[TimeE
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.label(RichText::new("Time entries").strong());
-                muted_tag(
-                    ui,
-                    p,
-                    &format!(
-                        "{} entr{}",
-                        sorted.len(),
-                        if sorted.len() == 1 { "y" } else { "ies" }
-                    ),
-                );
+                if !rows.is_empty() {
+                    muted_tag(
+                        ui,
+                        p,
+                        &format!(
+                            "{} entr{}",
+                            rows.len(),
+                            if rows.len() == 1 { "y" } else { "ies" }
+                        ),
+                    );
+                }
             });
             ui.add_space(6.0);
             divider(ui, p);
             ui.add_space(6.0);
 
-            if sorted.is_empty() {
+            if rows.is_empty() {
                 ui.add_space(8.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
@@ -416,184 +493,262 @@ fn entries_card(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, entries: &[TimeE
                 return;
             }
 
+            let scale = p.text_scale;
+            let line_h = (24.0 * scale).clamp(22.0, 28.0);
+            let action_h = (24.0 * scale).clamp(22.0, 28.0);
+            let head_h = (p.small() + 8.0).max(20.0);
             let full_w = ui.available_width();
-            // Generous columns at normal widths; tighter ones in narrow
-            // windows so the project name and both actions always fit.
-            let wide_time = (132.0 * scale).max(108.0);
-            let wide_dur = (78.0 * scale).max(62.0);
-            let wide_edit = button_width(scale, 6).max(62.0);
-            let wide_del = button_width(scale, 6).max(68.0);
-            let wide_gap = (12.0 * scale).max(10.0);
-            let wide_fixed = wide_time + wide_dur + wide_edit + wide_del + 4.0 + wide_gap * 3.0;
-            let (gap, time_w, dur_w, edit_w, del_w) = if full_w - wide_fixed >= 140.0 * scale {
-                (wide_gap, wide_time, wide_dur, wide_edit, wide_del)
+            // Roomy windows use a single-line table; narrower ones (including
+            // the 520 px default) switch to two-line rows so the project name,
+            // time and actions stay readable instead of truncating the path.
+            let wide = full_w >= 560.0;
+            let (gap, time_w, dur_w, edit_w, del_w) = if wide {
+                (
+                    (12.0 * scale).max(10.0),
+                    (132.0 * scale).max(108.0),
+                    (78.0 * scale).max(62.0),
+                    button_width(scale, 4).max(62.0),
+                    button_width(scale, 6).max(68.0),
+                )
             } else {
-                let gap = (8.0 * scale).max(6.0);
-                let time_w = (104.0 * scale).max(88.0);
-                let dur_w = (62.0 * scale).max(60.0);
-                let edit_w = button_width(scale, 4).max(56.0);
-                let del_w = button_width(scale, 6).max(68.0);
-                (gap, time_w, dur_w, edit_w, del_w)
+                (
+                    (8.0 * scale).max(6.0),
+                    (104.0 * scale).max(88.0),
+                    (62.0 * scale).max(60.0),
+                    button_width(scale, 4).max(56.0),
+                    button_width(scale, 6).max(68.0),
+                )
             };
             let actions_w = edit_w + del_w + 4.0;
             let name_w = (full_w - time_w - dur_w - actions_w - gap * 3.0).max(90.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                ui.set_min_width(ui.available_width());
-                ui.allocate_ui_with_layout(
-                    egui::vec2(name_w, head_h),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_min_size(egui::vec2(name_w, head_h));
-                        ui.label(
-                            RichText::new("Project / Subtask")
-                                .size(p.small())
-                                .color(p.faint),
-                        );
-                    },
-                );
-                ui.add_space(gap);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(time_w, head_h),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_min_size(egui::vec2(time_w, head_h));
-                        ui.label(RichText::new("Time").size(p.small()).color(p.faint));
-                    },
-                );
-                ui.add_space(gap);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(dur_w, head_h),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        ui.set_min_size(egui::vec2(dur_w, head_h));
-                        ui.label(RichText::new("Duration").size(p.small()).color(p.faint));
-                    },
-                );
-                ui.add_space(gap);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(actions_w, head_h),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        ui.set_min_size(egui::vec2(actions_w, head_h));
-                    },
-                );
-            });
-            ui.add_space(4.0);
-            divider(ui, p);
-            ui.add_space(4.0);
 
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for entry in &sorted {
-                let active = entry.is_active();
-                let running = entry.is_running();
-                let paused = entry.is_paused();
-                let task = app.db.tasks.iter().find(|t| t.id == entry.task_id);
-                let (label, is_sub, archived) = match task {
-                    Some(t) => {
-                        let parent = t
-                            .parent_id
-                            .and_then(|pid| app.db.tasks.iter().find(|p| p.id == pid));
-                        let label = match parent {
-                            Some(parent) => format!("{} / {}", parent.name, t.name),
-                            None => t.name.clone(),
-                        };
-                        (label, t.parent_id.is_some(), t.archived)
-                    }
-                    None => ("(deleted)".to_owned(), false, false),
-                };
-                let color = p.task_color(entry.task_id);
-                let range = entry_time_range(entry);
-                let duration = if active {
-                    format_hms(entry.duration_secs(now))
-                } else {
-                    format_hm(entry.duration_secs(now))
-                };
-                let mut edit_clicked = false;
-                let mut remove_clicked = false;
-                let resp = ui.horizontal(|ui| {
+            if wide {
+                ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.set_min_width(ui.available_width());
                     ui.allocate_ui_with_layout(
-                        egui::vec2(name_w, row_h),
+                        egui::vec2(name_w, head_h),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.set_min_size(egui::vec2(name_w, row_h));
-                            // Entries are chronological, not grouped under their
-                            // project, so show subtasks as a full "Parent / Subtask"
-                            // path instead of an indent that could look like a
-                            // child of the row above.
-                            ui.add_space(PARENT_PREFIX);
-                            let mut text = RichText::new(&label).color(p.text);
-                            if !is_sub {
-                                text = text.strong();
-                            }
-                            ui.add(egui::Label::new(text).truncate());
-                            if archived {
-                                ui.add_space(6.0);
-                                muted_tag(ui, p, "archived");
-                            }
-                            if running {
-                                ui.add_space(6.0);
-                                accent_tag(ui, p, "running");
-                            } else if paused {
-                                ui.add_space(6.0);
-                                muted_tag(ui, p, "paused");
-                            }
+                            ui.set_min_size(egui::vec2(name_w, head_h));
+                            ui.label(
+                                RichText::new("Project / Subtask")
+                                    .size(p.small())
+                                    .color(p.faint),
+                            );
                         },
                     );
                     ui.add_space(gap);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(time_w, row_h),
+                        egui::vec2(time_w, head_h),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.set_min_size(egui::vec2(time_w, row_h));
-                            let mut text = RichText::new(&range).size(p.small());
-                            text = if running {
-                                text.color(p.accent)
-                            } else {
-                                text.color(p.dim)
-                            };
-                            ui.label(text);
+                            ui.set_min_size(egui::vec2(time_w, head_h));
+                            ui.label(RichText::new("Time").size(p.small()).color(p.faint));
                         },
                     );
                     ui.add_space(gap);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(dur_w, row_h),
+                        egui::vec2(dur_w, head_h),
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                            ui.set_min_size(egui::vec2(dur_w, row_h));
-                            let mut text = RichText::new(&duration).strong();
-                            text = if running {
-                                text.color(p.accent)
-                            } else {
-                                text.color(p.text)
-                            };
-                            ui.label(text);
+                            ui.set_min_size(egui::vec2(dur_w, head_h));
+                            ui.label(RichText::new("Duration").size(p.small()).color(p.faint));
                         },
                     );
                     ui.add_space(gap);
                     ui.allocate_ui_with_layout(
-                        egui::vec2(actions_w, row_h),
+                        egui::vec2(actions_w, head_h),
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                            ui.set_min_size(egui::vec2(actions_w, row_h));
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            if danger_button(ui, p, "Remove", del_w, action_h)
-                                .on_hover_text("Remove this entry")
-                                .clicked()
-                            {
-                                remove_clicked = true;
-                            }
-                            if ghost_button(ui, p, "Edit", edit_w, action_h)
-                                .on_hover_text("Edit time or project")
-                                .clicked()
-                            {
-                                edit_clicked = true;
-                            }
+                            ui.set_min_size(egui::vec2(actions_w, head_h));
                         },
                     );
                 });
+                ui.add_space(4.0);
+                divider(ui, p);
+                ui.add_space(4.0);
+            }
+
+            ui.spacing_mut().item_spacing.y = if wide { 4.0 } else { 7.0 };
+            for row in &rows {
+                let mut edit_clicked = false;
+                let mut remove_clicked = false;
+                let resp = if wide {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.set_min_width(ui.available_width());
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(name_w, line_h),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_size(egui::vec2(name_w, line_h));
+                                ui.add_space(PARENT_PREFIX);
+                                let mut text = RichText::new(&row.label).color(p.text);
+                                if !row.is_sub {
+                                    text = text.strong();
+                                }
+                                ui.add(egui::Label::new(text).truncate());
+                                if row.archived {
+                                    ui.add_space(6.0);
+                                    muted_tag(ui, p, "archived");
+                                }
+                                if row.running {
+                                    ui.add_space(6.0);
+                                    accent_tag(ui, p, "running");
+                                } else if row.paused {
+                                    ui.add_space(6.0);
+                                    muted_tag(ui, p, "paused");
+                                }
+                            },
+                        );
+                        ui.add_space(gap);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(time_w, line_h),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_size(egui::vec2(time_w, line_h));
+                                let mut text = RichText::new(&row.range).size(p.small());
+                                text = if row.running {
+                                    text.color(p.accent)
+                                } else {
+                                    text.color(p.dim)
+                                };
+                                ui.label(text);
+                            },
+                        );
+                        ui.add_space(gap);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(dur_w, line_h),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_size(egui::vec2(dur_w, line_h));
+                                let mut text = RichText::new(&row.duration).strong();
+                                text = if row.running {
+                                    text.color(p.accent)
+                                } else {
+                                    text.color(p.text)
+                                };
+                                ui.label(text);
+                            },
+                        );
+                        ui.add_space(gap);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(actions_w, line_h),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_size(egui::vec2(actions_w, line_h));
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if danger_button(ui, p, "Remove", del_w, action_h)
+                                    .on_hover_text("Remove this entry")
+                                    .clicked()
+                                {
+                                    remove_clicked = true;
+                                }
+                                if ghost_button(ui, p, "Edit", edit_w, action_h)
+                                    .on_hover_text("Edit time or project")
+                                    .clicked()
+                                {
+                                    edit_clicked = true;
+                                }
+                            },
+                        );
+                    })
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.set_min_width(ui.available_width());
+                        ui.add_space(PARENT_PREFIX);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            let line_w = ui.available_width();
+                            let dur_col = (84.0 * scale).max(78.0);
+                            // Line 1: project / subtask name and duration.
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.set_min_width(line_w);
+                                let label_w = (line_w - dur_col - 8.0).max(80.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(label_w, line_h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_min_size(egui::vec2(label_w, line_h));
+                                        let mut text = RichText::new(&row.label).color(p.text);
+                                        if !row.is_sub {
+                                            text = text.strong();
+                                        }
+                                        ui.add(egui::Label::new(text).truncate());
+                                    },
+                                );
+                                ui.add_space(8.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(dur_col, line_h),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_min_size(egui::vec2(dur_col, line_h));
+                                        let mut text = RichText::new(&row.duration).strong();
+                                        text = if row.running {
+                                            text.color(p.accent)
+                                        } else {
+                                            text.color(p.text)
+                                        };
+                                        ui.label(text);
+                                    },
+                                );
+                            });
+                            // Line 2: time range and status, then Edit / Remove.
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                ui.set_min_width(line_w);
+                                let info_w = (line_w - actions_w - 8.0).max(80.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(info_w, action_h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_min_size(egui::vec2(info_w, action_h));
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let mut text = RichText::new(&row.range).size(p.small());
+                                        text = if row.running {
+                                            text.color(p.accent)
+                                        } else {
+                                            text.color(p.dim)
+                                        };
+                                        ui.label(text);
+                                        if row.archived {
+                                            muted_tag(ui, p, "archived");
+                                        }
+                                        if row.running {
+                                            accent_tag(ui, p, "running");
+                                        } else if row.paused {
+                                            muted_tag(ui, p, "paused");
+                                        }
+                                    },
+                                );
+                                ui.add_space(8.0);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(actions_w, action_h),
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_min_size(egui::vec2(actions_w, action_h));
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        if danger_button(ui, p, "Remove", del_w, action_h)
+                                            .on_hover_text("Remove this entry")
+                                            .clicked()
+                                        {
+                                            remove_clicked = true;
+                                        }
+                                        if ghost_button(ui, p, "Edit", edit_w, action_h)
+                                            .on_hover_text("Edit time or project")
+                                            .clicked()
+                                        {
+                                            edit_clicked = true;
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    })
+                };
                 let rect = resp.response.rect;
                 ui.painter().rect_filled(
                     egui::Rect::from_min_size(
@@ -601,12 +756,12 @@ fn entries_card(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, entries: &[TimeE
                         egui::vec2(ACCENT_W, rect.height().max(2.0)),
                     ),
                     egui::CornerRadius::same(2),
-                    color,
+                    row.color,
                 );
                 if edit_clicked {
-                    app.open_edit_entry(entry.id);
+                    app.open_edit_entry(row.id);
                 } else if remove_clicked {
-                    app.entry_delete = Some(entry.id);
+                    app.entry_delete = Some(row.id);
                 }
             }
         });

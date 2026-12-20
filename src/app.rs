@@ -33,8 +33,8 @@ pub enum MovePos {
 }
 
 use crate::ui_kit::{
-    self, CONTENT_MARGIN_X, CONTROL_HEIGHT, Kind, button, danger_button, icon_action, nav_button,
-    primary_button, soft_button,
+    self, CONTENT_MARGIN_X, CONTROL_HEIGHT, Kind, button, danger_confirm_button, icon_action,
+    nav_button, primary_button, soft_button,
 };
 
 /// Inline modal editor for adding or editing one time-log entry.
@@ -76,6 +76,11 @@ pub struct TrackerApp {
     pub rename_text: String,
     pub log_editor: Option<EntryEditor>,
     pub entry_delete: Option<u64>,
+    /// Task waiting for the "Delete project?" confirmation dialog.
+    pub task_delete: Option<u64>,
+    /// One-shot focus requests for inline editor fields.
+    pub focus_rename: bool,
+    pub focus_sub: bool,
     /// Running pomodoro focus block or its break, if any.
     pub pomodoro: Option<Pomodoro>,
     pub pomodoro_prompt: Option<PomodoroPrompt>,
@@ -161,6 +166,9 @@ impl TrackerApp {
             rename_text: String::new(),
             log_editor: None,
             entry_delete: None,
+            task_delete: None,
+            focus_rename: false,
+            focus_sub: false,
             pomodoro: None,
             pomodoro_prompt: None,
             last_pomodoro_mins: DEFAULT_MINS,
@@ -232,6 +240,7 @@ impl TrackerApp {
             || self.show_help
             || self.log_editor.is_some()
             || self.entry_delete.is_some()
+            || self.task_delete.is_some()
             || self.pomodoro_prompt.is_some()
     }
 
@@ -476,12 +485,21 @@ impl TrackerApp {
                 self.log_editor = None;
             } else if self.entry_delete.is_some() {
                 self.entry_delete = None;
+            } else if self.task_delete.is_some() {
+                self.task_delete = None;
             } else if self.pomodoro_prompt.is_some() {
                 self.pomodoro_prompt = None;
             } else if self.confirm_quit {
                 self.confirm_quit = false;
             } else if self.show_help {
                 self.show_help = false;
+            } else if self.rename_id.is_some() {
+                self.rename_id = None;
+                self.focus_rename = false;
+            } else if self.sub_for.is_some() {
+                self.sub_for = None;
+                self.sub_name.clear();
+                self.focus_sub = false;
             }
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
@@ -495,12 +513,14 @@ impl TrackerApp {
         if ctx.egui_wants_keyboard_input()
             || self.log_editor.is_some()
             || self.entry_delete.is_some()
+            || self.task_delete.is_some()
             || self.pomodoro_prompt.is_some()
         {
             return;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::F1))
-            || ctx.input(|i| i.key_pressed(egui::Key::Questionmark))
+        if (ctx.input(|i| i.key_pressed(egui::Key::F1))
+            || ctx.input(|i| i.key_pressed(egui::Key::Questionmark)))
+            && !self.confirm_quit
         {
             self.show_help = !self.show_help;
         }
@@ -620,6 +640,9 @@ impl TrackerApp {
         if self.entry_delete.is_some() {
             self.entry_delete_overlay(ctx);
         }
+        if self.task_delete.is_some() {
+            self.task_delete_overlay(ctx);
+        }
         if self.pomodoro_prompt.is_some() {
             self.pomodoro_prompt_overlay(ctx);
         }
@@ -689,6 +712,11 @@ impl TrackerApp {
                             [58.0, CONTROL_HEIGHT],
                             egui::TextEdit::singleline(&mut prompt.minutes).hint_text("25"),
                         );
+                        // Focus the length on open so a custom value can be
+                        // typed straight away.
+                        if !prompt.armed {
+                            field.request_focus();
+                        }
                         if field.changed() {
                             // Minutes only: keep this a plain number field.
                             prompt.minutes = prompt
@@ -998,6 +1026,117 @@ impl TrackerApp {
         }
     }
 
+    /// Confirmation dialog for deleting a project or subtask and its history.
+    fn task_delete_overlay(&mut self, ctx: &egui::Context) {
+        let p = self.palette.clone();
+        let Some(id) = self.task_delete else {
+            return;
+        };
+        let Some(task) = self.db.tasks.iter().find(|t| t.id == id).cloned() else {
+            self.task_delete = None;
+            return;
+        };
+        let now = now_ts();
+        let is_sub = task.parent_id.is_some();
+        let ids: Vec<u64> = self
+            .db
+            .tasks
+            .iter()
+            .filter(|t| t.parent_id == Some(id))
+            .map(|t| t.id)
+            .chain(std::iter::once(id))
+            .collect();
+        let sub_count = ids.len() - 1;
+        let entries: Vec<&TimeEntry> = self
+            .db
+            .entries
+            .iter()
+            .filter(|e| ids.contains(&e.task_id))
+            .collect();
+        let entry_count = entries.len();
+        let tracked: i64 = entries.iter().map(|e| e.duration_secs(now)).sum();
+        let active = entries.iter().any(|e| e.is_active());
+        let kind = if is_sub { "subtask" } else { "project" };
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let body = {
+            let mut text = String::new();
+            if active {
+                text.push_str("This stops the active timer. ");
+            }
+            let has_history = entry_count > 0;
+            match (is_sub, sub_count > 0, has_history) {
+                (true, _, true) => text.push_str(
+                    "This subtask and its logged time will be permanently removed from Log and Stats.",
+                ),
+                (true, _, false) => {
+                    text.push_str("This subtask will be permanently removed.");
+                }
+                (false, true, true) => text.push_str(
+                    "This project, its subtasks, and all their logged time will be permanently removed from Log and Stats.",
+                ),
+                (false, true, false) => {
+                    text.push_str("This project and its subtasks will be permanently removed.");
+                }
+                (false, false, true) => text.push_str(
+                    "This project and its logged time will be permanently removed from Log and Stats.",
+                ),
+                (false, false, false) => {
+                    text.push_str("This project will be permanently removed.");
+                }
+            }
+            text.push_str(" This can't be undone.");
+            text
+        };
+        let mut remove = false;
+        let mut cancel = false;
+        modal_scrim(ctx);
+        egui::Area::new(egui::Id::unique("task-delete-dialog"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                modal_frame(&p).show(ui, |ui| {
+                    ui.set_width(380.0);
+                    ui.label(
+                        RichText::new(format!("Delete {kind}?"))
+                            .size(18.0 * p.text_scale)
+                            .strong(),
+                    );
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(&task.name).strong()).truncate());
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if sub_count > 0 {
+                            ui_kit::muted_tag(ui, &p, &plural(sub_count, "subtask", "subtasks"));
+                        }
+                        if entry_count > 0 {
+                            ui_kit::muted_tag(ui, &p, &plural(entry_count, "entry", "entries"));
+                            ui_kit::muted_tag(ui, &p, &format_hm(tracked));
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(body).size(p.small()).color(p.dim));
+                    ui.add_space(14.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if danger_confirm_button(ui, &p, &format!("Delete {kind}"), 0.0).clicked() {
+                            remove = true;
+                        }
+                        if button(ui, &p, "Cancel", 0.0).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            });
+        if remove {
+            self.delete_task(id);
+            self.task_delete = None;
+        } else if cancel {
+            self.task_delete = None;
+        }
+    }
+
     fn entry_delete_overlay(&mut self, ctx: &egui::Context) {
         let p = self.palette.clone();
         let Some(id) = self.entry_delete else {
@@ -1068,7 +1207,7 @@ impl TrackerApp {
                     ui.add_space(14.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        if danger_button(ui, &p, "Remove entry", 0.0, CONTROL_HEIGHT).clicked() {
+                        if danger_confirm_button(ui, &p, "Remove entry", 0.0).clicked() {
                             remove = true;
                         }
                         if button(ui, &p, "Cancel", 0.0).clicked() {
@@ -1785,6 +1924,16 @@ impl eframe::App for TrackerApp {
     /// Runs before every frame, and also while the window is hidden whenever
     /// something asks for a repaint (IPC command, theme change, tray tick).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Close inline editors when their tab is no longer showing.
+        if self.tab != Tab::Projects {
+            self.rename_id = None;
+            self.focus_rename = false;
+        }
+        if self.tab != Tab::Track {
+            self.sub_for = None;
+            self.sub_name.clear();
+            self.focus_sub = false;
+        }
         // Finish pomodoro phases on time, even when the window is hidden
         // (a repaint is scheduled for the phase boundary below).
         let now = now_ts();
@@ -1940,62 +2089,82 @@ impl eframe::App for TrackerApp {
                         // What's left of the bar for the live timer, after the
                         // tabs and the help button.
                         let room = ui.available_width();
-                        let controls_need = if paused { 212.0 } else { 162.0 };
-                        if room > controls_need
-                            && active_id.is_some()
+                        if active_id.is_some()
                             && let (Some(name), Some(secs)) = (&active_name, active_secs)
                         {
-                            if icon_action(
-                                ui,
-                                &palette,
-                                "■",
-                                "Stop timer",
-                                26.0,
-                                CONTROL_HEIGHT,
-                                Kind::Secondary,
-                            ) {
-                                self.stop_running();
-                            }
-                            let (glyph, tip, action) = if paused {
-                                ("▶", "Resume timer", None)
-                            } else {
-                                ("⏸", "Pause timer", Some(()))
-                            };
-                            if icon_action(
-                                ui,
-                                &palette,
-                                glyph,
-                                tip,
-                                26.0,
-                                CONTROL_HEIGHT,
-                                Kind::Primary,
-                            ) {
-                                if action.is_some() {
-                                    self.pause_running();
-                                } else {
-                                    self.resume_running();
-                                }
-                            }
-                            // Narrow windows keep the elapsed time and controls
-                            // but drop the task name from the chip: a stub of a
-                            // word or two is just clutter.
-                            let name_chars = ((room - controls_need) / (7.6 * palette.text_scale))
-                                .floor()
-                                .clamp(0.0, 18.0)
-                                as usize;
                             let (time_text, is_pomodoro) = match pomodoro {
                                 Some(p) => (format_mmss(p.remaining(now)), true),
                                 None => (format_hms(secs), false),
                             };
-                            running_chip(
-                                ui,
-                                &palette,
-                                name,
-                                &time_text,
-                                is_pomodoro,
-                                paused,
-                                if name_chars >= 12 { name_chars } else { 0 },
-                            );
+                            let cw = (palette.small() * 0.6).max(1.0);
+                            let time_w = time_text.chars().count() as f32 * cw;
+                            let marker_w = if is_pomodoro || paused { 10.0 } else { 7.0 };
+                            // Normal buttons fit when there is room for two
+                            // 26 px buttons and a padded chip; below that use
+                            // tighter buttons, spacing and chip padding so the
+                            // controls stay visible at the 520 px minimum.
+                            let normal_base = 64.0 + 18.0 + marker_w + 6.0 + time_w;
+                            let compact = room < normal_base + 4.0;
+                            let (btn_w, gap, pad, inner_gap) = if compact {
+                                (24.0, 4.0, 6.0, 4.0)
+                            } else {
+                                (26.0, 6.0, 9.0, 6.0)
+                            };
+                            let exits = btn_w * 2.0 + gap * 2.0;
+                            let base = exits + pad * 2.0 + marker_w + inner_gap + time_w;
+                            if room > base + 2.0 {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                if icon_action(
+                                    ui,
+                                    &palette,
+                                    "■",
+                                    "Stop timer",
+                                    btn_w,
+                                    CONTROL_HEIGHT,
+                                    Kind::Secondary,
+                                ) {
+                                    self.stop_running();
+                                }
+                                let (glyph, tip, action) = if paused {
+                                    ("▶", "Resume timer", None)
+                                } else {
+                                    ("⏸", "Pause timer", Some(()))
+                                };
+                                if icon_action(
+                                    ui,
+                                    &palette,
+                                    glyph,
+                                    tip,
+                                    btn_w,
+                                    CONTROL_HEIGHT,
+                                    Kind::Primary,
+                                ) {
+                                    if action.is_some() {
+                                        self.pause_running();
+                                    } else {
+                                        self.resume_running();
+                                    }
+                                }
+                                // The paused word, then the task name, only
+                                // appear when they fit without crowding.
+                                let paused_extra = if paused { inner_gap + 6.0 * cw } else { 0.0 };
+                                let show_paused = paused && room > base + paused_extra + 2.0;
+                                let used_paused = if show_paused { paused_extra } else { 0.0 };
+                                let name_budget = room - base - used_paused - inner_gap - 2.0;
+                                let name_chars =
+                                    (name_budget / cw).floor().clamp(0.0, 18.0) as usize;
+                                running_chip(
+                                    ui,
+                                    &palette,
+                                    name,
+                                    &time_text,
+                                    is_pomodoro,
+                                    paused,
+                                    show_paused,
+                                    if name_chars >= 12 { name_chars } else { 0 },
+                                    compact,
+                                );
+                            }
                         }
                     });
                 });
@@ -2116,7 +2285,9 @@ fn running_chip(
     time_text: &str,
     pomodoro: bool,
     paused: bool,
+    show_paused_word: bool,
     name_chars: usize,
+    compact: bool,
 ) {
     let name = if name_chars > 0 {
         short_name(name, name_chars)
@@ -2134,13 +2305,15 @@ fn running_chip(
         p.mix(p.card(), p.accent, 0.32)
     };
     let time_color = if paused { p.dim } else { p.accent };
+    let pad = if compact { 6 } else { 9 };
+    let gap = if compact { 4.0 } else { 6.0 };
     egui::Frame::new()
         .fill(fill)
         .stroke(egui::Stroke::new(1.0, border))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin {
-            left: 9,
-            right: 9,
+            left: pad,
+            right: pad,
             top: 4,
             bottom: 4,
         })
@@ -2148,14 +2321,14 @@ fn running_chip(
             // The top bar lays out right-to-left, so emit the chip's parts in
             // reverse: timer, paused marker, name, then dot.
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = gap;
                 ui.label(
                     egui::RichText::new(time_text)
                         .size(p.small())
                         .strong()
                         .color(time_color),
                 );
-                if paused {
+                if paused && show_paused_word {
                     ui.label(egui::RichText::new("paused").size(p.small()).color(p.dim));
                 }
                 if !name.is_empty() {
@@ -2167,14 +2340,16 @@ fn running_chip(
                             .size(p.small() + 1.0)
                             .color(if paused { p.faint } else { p.accent }),
                     );
+                } else if paused {
+                    ui.label(
+                        egui::RichText::new("⏸")
+                            .size(p.small() + 1.0)
+                            .color(p.faint),
+                    );
                 } else {
                     let (dot, _) =
                         ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
-                    ui.painter().circle_filled(
-                        dot.center(),
-                        3.0,
-                        if paused { p.faint } else { p.accent },
-                    );
+                    ui.painter().circle_filled(dot.center(), 3.0, p.accent);
                 }
             });
         });
@@ -2297,6 +2472,9 @@ mod tests {
             rename_text: String::new(),
             log_editor: None,
             entry_delete: None,
+            task_delete: None,
+            focus_rename: false,
+            focus_sub: false,
             pomodoro: None,
             pomodoro_prompt: None,
             last_pomodoro_mins: DEFAULT_MINS,

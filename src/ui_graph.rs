@@ -55,6 +55,14 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
+        // Keep a clear lane on the right for the floating scroll bar so it
+        // doesn't draw over card borders.
+        .content_margin(egui::Margin {
+            left: 0,
+            right: 8,
+            top: 0,
+            bottom: 0,
+        })
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Stats");
@@ -615,7 +623,9 @@ fn activity_chart(ui: &mut Ui, p: &Palette, days: &[(NaiveDate, i64)], max_raw: 
                         );
                     }
                 }
-                if n <= 10 || i % 5 == 0 || i == n - 1 {
+                // Anchor every-5th labels to the final day so the last two
+                // labels don't collide in narrow 30-day charts.
+                if n <= 10 || (n - 1 - i).is_multiple_of(5) {
                     let (pos, align) = if i == n - 1 {
                         (
                             egui::pos2(rect.right() - 2.0, rect.bottom() - 2.0),

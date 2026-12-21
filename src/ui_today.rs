@@ -526,7 +526,7 @@ fn row(
                                 if icon_action(
                                     ui,
                                     p,
-                                    "⏸",
+                                    "󰏤",
                                     "Pause timer",
                                     cols.action_w,
                                     cols.row_h,

@@ -136,6 +136,10 @@ pub fn styled_button(
 ) -> Response {
     let l = look(p, kind);
     ui.scope(|ui| {
+        // The app-wide text override would also paint button labels, hiding
+        // their per-state colours (e.g. dark text on the light accent fill).
+        // Let the button's own state-specific foreground apply instead.
+        ui.visuals_mut().override_text_color = None;
         let widgets = &mut ui.style_mut().visuals.widgets;
         for (w, fill, stroke, fg) in [
             (&mut widgets.inactive, l.fill, l.stroke, l.fg),

@@ -2182,7 +2182,7 @@ impl eframe::App for TrackerApp {
                                 let (glyph, tip, action) = if paused {
                                     ("▶", "Resume timer", None)
                                 } else {
-                                    ("⏸", "Pause timer", Some(()))
+                                    ("󰏤", "Pause timer", Some(()))
                                 };
                                 if icon_action(
                                     ui,
@@ -2454,7 +2454,7 @@ fn running_chip(
                         );
                     } else if paused {
                         ui.label(
-                            egui::RichText::new("⏸")
+                            egui::RichText::new("󰏤")
                                 .size(p.small() + 1.0)
                                 .color(p.faint),
                         );

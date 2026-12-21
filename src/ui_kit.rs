@@ -442,9 +442,13 @@ pub struct DropBlock {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArrangeAction {
+pub enum RowMenuAction {
     Move(MovePos),
     SortSubtasksAsc,
+    Rename,
+    Archive,
+    Unarchive,
+    Delete,
 }
 
 /// Draw a subtle 2x3 drag grip centered inside `rect`.
@@ -628,13 +632,35 @@ fn menu_frame(p: &Palette) -> egui::Frame {
         .inner_margin(Margin::same(6))
 }
 
-fn menu_item(ui: &mut Ui, p: &Palette, label: &str, enabled: bool) -> bool {
+fn menu_item_styled(ui: &mut Ui, p: &Palette, label: &str, enabled: bool, danger: bool) -> bool {
     ui.scope(|ui| {
+        ui.visuals_mut().override_text_color = None;
+        let base_fg = if !enabled {
+            p.faint
+        } else if danger {
+            p.red
+        } else {
+            p.text
+        };
+        let hover_fill = if danger { p.soft_red() } else { p.hover };
+        let active_fill = if danger {
+            p.mix(p.card(), p.red, 0.24)
+        } else {
+            p.selected
+        };
         let widgets = &mut ui.style_mut().visuals.widgets;
         for (w, fill, fg) in [
-            (&mut widgets.inactive, Color32::TRANSPARENT, p.text),
-            (&mut widgets.hovered, p.hover, p.text),
-            (&mut widgets.active, p.selected, p.text),
+            (&mut widgets.inactive, Color32::TRANSPARENT, base_fg),
+            (
+                &mut widgets.hovered,
+                hover_fill,
+                if danger { p.red } else { p.text },
+            ),
+            (
+                &mut widgets.active,
+                active_fill,
+                if danger { p.red } else { p.text },
+            ),
             (&mut widgets.noninteractive, Color32::TRANSPARENT, p.faint),
         ] {
             w.bg_fill = fill;
@@ -644,12 +670,8 @@ fn menu_item(ui: &mut Ui, p: &Palette, label: &str, enabled: bool) -> bool {
             w.corner_radius = CornerRadius::same(6);
         }
         ui.style_mut().spacing.button_padding = egui::vec2(10.0, 4.0);
-        let btn = egui::Button::new(RichText::new(label).size(p.small()).color(if enabled {
-            p.text
-        } else {
-            p.faint
-        }))
-        .min_size(egui::vec2(176.0, 26.0));
+        let btn = egui::Button::new(RichText::new(label).size(p.small()).color(base_fg))
+            .min_size(egui::vec2(176.0, 26.0));
         let mut resp = ui.add_enabled(enabled, btn);
         if enabled {
             resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -659,7 +681,34 @@ fn menu_item(ui: &mut Ui, p: &Palette, label: &str, enabled: bool) -> bool {
     .inner
 }
 
-/// Wire drag-and-drop, grip cursor/tooltip, and the arrange popup menu onto a row.
+fn menu_item(ui: &mut Ui, p: &Palette, label: &str, enabled: bool) -> bool {
+    menu_item_styled(ui, p, label, enabled, false)
+}
+
+/// Shared Rename / Archive-Complete-or-Unarchive / Delete entries.
+fn manage_menu_items(
+    ui: &mut Ui,
+    p: &Palette,
+    action: &mut Option<RowMenuAction>,
+    is_sub: bool,
+    archived: bool,
+) {
+    if menu_item(ui, p, "Rename", true) {
+        *action = Some(RowMenuAction::Rename);
+    }
+    if archived {
+        if menu_item(ui, p, "Unarchive", true) {
+            *action = Some(RowMenuAction::Unarchive);
+        }
+    } else if menu_item(ui, p, if is_sub { "Complete" } else { "Archive" }, true) {
+        *action = Some(RowMenuAction::Archive);
+    }
+    if menu_item_styled(ui, p, "Delete", true, true) {
+        *action = Some(RowMenuAction::Delete);
+    }
+}
+
+/// Wire drag-and-drop, grip cursor/tooltip, and the row popup menu onto a row.
 #[allow(clippy::too_many_arguments)]
 pub fn row_drag_and_arrange(
     ui: &mut Ui,
@@ -671,7 +720,7 @@ pub fn row_drag_and_arrange(
     siblings_len: usize,
     can_sort_subs: bool,
     modal_open: bool,
-) -> (bool, Option<ArrangeAction>) {
+) -> (bool, Option<RowMenuAction>) {
     let drag_id = ui.make_persistent_id(("drag-task", payload.id));
     let resp = ui.interact(drag_rect, drag_id, egui::Sense::click_and_drag());
     let pointer = ui
@@ -691,13 +740,11 @@ pub fn row_drag_and_arrange(
 
     let grip_hot = siblings_len > 1 && (resp.hovered() || over_grip);
     let resp = if siblings_len > 1 && over_grip {
-        resp.on_hover_text("Drag to reorder · Click or right-click to arrange")
+        resp.on_hover_text("Drag to reorder · Right-click for rename, archive, delete")
     } else if siblings_len > 1 {
-        resp.on_hover_text("Drag or right-click to reorder")
-    } else if can_sort_subs {
-        resp.on_hover_text("Right-click to sort subtasks")
+        resp.on_hover_text("Drag or right-click for options")
     } else {
-        resp
+        resp.on_hover_text("Right-click for rename, archive, delete")
     };
 
     let mut action = None;
@@ -713,44 +760,86 @@ pub fn row_drag_and_arrange(
         } else {
             None
         };
-        if siblings_len > 1 || can_sort_subs {
-            Popup::from_response(&resp)
-                .kind(PopupKind::Menu)
-                .layout(egui::Layout::top_down_justified(egui::Align::Min))
-                .open_memory(open_cmd)
-                .at_pointer_fixed()
-                .frame(menu_frame(p))
-                .show(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    if siblings_len > 1 {
-                        let can_up = siblings_pos > 0;
-                        let can_down = siblings_pos + 1 < siblings_len;
-                        if menu_item(ui, p, "▲  Move to top", can_up) {
-                            action = Some(ArrangeAction::Move(MovePos::Top));
-                        }
-                        if menu_item(ui, p, "↑  Move up", can_up) {
-                            action = Some(ArrangeAction::Move(MovePos::Up));
-                        }
-                        if menu_item(ui, p, "↓  Move down", can_down) {
-                            action = Some(ArrangeAction::Move(MovePos::Down));
-                        }
-                        if menu_item(ui, p, "▼  Move to bottom", can_down) {
-                            action = Some(ArrangeAction::Move(MovePos::Bottom));
-                        }
+        Popup::from_response(&resp)
+            .kind(PopupKind::Menu)
+            .layout(egui::Layout::top_down_justified(egui::Align::Min))
+            .open_memory(open_cmd)
+            .at_pointer_fixed()
+            .frame(menu_frame(p))
+            .show(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let mut has_arrange = false;
+                if siblings_len > 1 {
+                    has_arrange = true;
+                    let can_up = siblings_pos > 0;
+                    let can_down = siblings_pos + 1 < siblings_len;
+                    if menu_item(ui, p, "▲  Move to top", can_up) {
+                        action = Some(RowMenuAction::Move(MovePos::Top));
                     }
-                    if can_sort_subs {
-                        if siblings_len > 1 {
-                            ui.add_space(2.0);
-                            divider(ui, p);
-                            ui.add_space(2.0);
-                        }
-                        if menu_item(ui, p, "Sort subtasks (A → Z)", true) {
-                            action = Some(ArrangeAction::SortSubtasksAsc);
-                        }
+                    if menu_item(ui, p, "↑  Move up", can_up) {
+                        action = Some(RowMenuAction::Move(MovePos::Up));
                     }
-                });
-        }
+                    if menu_item(ui, p, "↓  Move down", can_down) {
+                        action = Some(RowMenuAction::Move(MovePos::Down));
+                    }
+                    if menu_item(ui, p, "▼  Move to bottom", can_down) {
+                        action = Some(RowMenuAction::Move(MovePos::Bottom));
+                    }
+                }
+                if can_sort_subs {
+                    if has_arrange {
+                        ui.add_space(2.0);
+                        divider(ui, p);
+                        ui.add_space(2.0);
+                    }
+                    has_arrange = true;
+                    if menu_item(ui, p, "Sort subtasks (A → Z)", true) {
+                        action = Some(RowMenuAction::SortSubtasksAsc);
+                    }
+                }
+                if has_arrange {
+                    ui.add_space(2.0);
+                    divider(ui, p);
+                    ui.add_space(2.0);
+                }
+                manage_menu_items(ui, p, &mut action, payload.parent_id.is_some(), false);
+            });
     }
 
     (grip_hot, action)
+}
+
+/// Right-click menu for a row in the Archived dropdown (no drag/reorder).
+pub fn archived_row_menu(
+    ui: &mut Ui,
+    p: &Palette,
+    rect: Rect,
+    id: u64,
+    is_sub: bool,
+    modal_open: bool,
+) -> Option<RowMenuAction> {
+    let menu_id = ui.make_persistent_id(("archived-task-menu", id));
+    let resp = ui
+        .interact(rect, menu_id, egui::Sense::click())
+        .on_hover_text("Right-click to rename, unarchive or delete");
+    if modal_open {
+        return None;
+    }
+    let open_cmd = if resp.secondary_clicked() {
+        Some(SetOpenCommand::Bool(true))
+    } else {
+        None
+    };
+    let mut action = None;
+    Popup::from_response(&resp)
+        .kind(PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .open_memory(open_cmd)
+        .at_pointer_fixed()
+        .frame(menu_frame(p))
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            manage_menu_items(ui, p, &mut action, is_sub, true);
+        });
+    action
 }

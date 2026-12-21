@@ -1,12 +1,13 @@
 use eframe::egui::{self, RichText, Ui};
 
-use crate::app::{Tab, TrackerApp};
+use crate::app::TrackerApp;
 use crate::model::{Task, format_hm, format_hms, now_ts, today};
 use crate::theme::Palette;
 use crate::ui_kit::{
-    ArrangeAction, DragTask, DropBlock, Kind, button_width, card, divider, drag_autoscroll,
-    fill_width, ghost_button, handle_drop_group, icon_action, paint_drag_preview, paint_grip,
-    progress_bar, row_drag_and_arrange, styled_button,
+    CONTROL_HEIGHT, DragTask, DropBlock, Kind, RowMenuAction, archived_row_menu, button_width,
+    card, divider, drag_autoscroll, empty_state, fill_width, ghost_button, handle_drop_group,
+    icon_action, muted_tag, paint_drag_preview, paint_grip, primary_button, progress_bar,
+    row_drag_and_arrange, styled_button,
 };
 
 // Compact single-line rows: one accent gutter, a subtle drag grip, a shared
@@ -55,7 +56,8 @@ enum RowAction {
     Stop,
 }
 
-/// Track tab: live focus strip + compact project rows with progress and controls.
+/// Track tab: live project rows, an inline new-project form, and a collapsible
+/// list of archived projects / completed subtasks.
 pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
     let p = app.palette.clone();
     let now = now_ts();
@@ -65,33 +67,51 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
 
     let tops = app.active_projects();
     let top_ids: Vec<u64> = tops.iter().map(|t| t.id).collect();
+    let archived_projects = app.archived_projects();
+    let mut archived_subs: Vec<(u64, String, String)> = Vec::new();
+    for parent in &tops {
+        for sub in app.all_subtasks(parent.id) {
+            if sub.archived {
+                archived_subs.push((sub.id, parent.name.clone(), sub.name));
+            }
+        }
+    }
+    let archived_count = archived_projects.len() + archived_subs.len();
+    if archived_count == 0 {
+        app.archived_open = false;
+    }
     let modal_open = app.has_modal();
 
     ui.horizontal(|ui| {
         ui.heading("Track");
-        #[cfg(windows)]
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
+            let open = app.adding_project;
+            let glyph = if open { "×" } else { "+" };
+            let tip = if open {
+                "Close new project"
+            } else {
+                "Add project"
+            };
+            if icon_action(
+                ui,
+                &p,
+                glyph,
+                tip,
+                CONTROL_HEIGHT,
+                CONTROL_HEIGHT,
+                Kind::SoftAccent,
+            ) {
+                app.adding_project = !open;
+                app.new_project.clear();
+                app.focus_project = !open;
+            }
+            #[cfg(windows)]
             if crate::ui_kit::button(ui, &p, "Mini timer", 0.0).clicked() {
                 app.mini_visible = !app.mini_visible;
             }
         });
     });
-
-    if tops.is_empty() {
-        ui.add_space(12.0);
-        if crate::ui_kit::empty_state(
-            ui,
-            &p,
-            "○",
-            "No active projects",
-            "Add a project in the Projects tab to start tracking time.",
-            Some("Add a project"),
-        ) {
-            app.tab = Tab::Projects;
-        }
-        return;
-    }
     ui.add_space(10.0);
 
     let max_today = tops
@@ -117,7 +137,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
         );
     }
 
-    let mut pending_arrange: Option<(u64, Vec<u64>, ArrangeAction)> = None;
+    let mut pending_menu: Option<(u64, Vec<u64>, RowMenuAction)> = None;
     let mut pending_drop: Option<(u64, u64, bool)> = None;
 
     egui::ScrollArea::vertical()
@@ -132,76 +152,48 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
         })
         .show(ui, |ui| {
             drag_autoscroll(ui);
-            card(&p)
-                .inner_margin(egui::Margin {
-                    left: 14,
-                    right: 14,
-                    top: 10,
-                    bottom: 10,
-                })
-                .show(ui, |ui| {
-                    fill_width(ui);
-                    let cols = columns(app, ui, &tops);
-                    let n = tops.len();
-                    let mut project_blocks = Vec::with_capacity(n);
-                    let mut sub_groups: Vec<(u64, Vec<DropBlock>)> = Vec::new();
+            if app.adding_project {
+                add_project_form(app, ui, &p);
+            }
+            if tops.is_empty() {
+                if !app.adding_project
+                    && empty_state(
+                        ui,
+                        &p,
+                        "○",
+                        "No active projects",
+                        "Use the + button to add a project and start tracking time.",
+                        Some("Add a project"),
+                    )
+                {
+                    app.adding_project = true;
+                    app.focus_project = true;
+                    app.new_project.clear();
+                }
+            } else {
+                if app.adding_project {
+                    ui.add_space(8.0);
+                }
+                card(&p)
+                    .inner_margin(egui::Margin {
+                        left: 14,
+                        right: 14,
+                        top: 10,
+                        bottom: 10,
+                    })
+                    .show(ui, |ui| {
+                        fill_width(ui);
+                        let cols = columns(app, ui, &tops);
+                        let n = tops.len();
+                        let mut project_blocks = Vec::with_capacity(n);
+                        let mut sub_groups: Vec<(u64, Vec<DropBlock>)> = Vec::new();
 
-                    for (idx, task) in tops.iter().enumerate() {
-                        let subs = app.subtasks(task.id);
-                        let sub_ids: Vec<u64> = subs.iter().map(|s| s.id).collect();
-                        let secs = app.combined_secs_on_day(task.id, day, now);
-                        let avg = app.combined_avg_per_day(task.id, now);
-                        let live = active_id.filter(|id| *id == task.id).map(|_| {
-                            if paused {
-                                LiveState::Paused
-                            } else {
-                                LiveState::Running
-                            }
-                        });
-                        let stat = if live.is_some() {
-                            if cols.show_avg {
-                                format!(
-                                    "{} today · avg {}",
-                                    format_hms(app.active_secs(now).unwrap_or(0)),
-                                    format_hm(avg)
-                                )
-                            } else {
-                                format!("{} today", format_hms(app.active_secs(now).unwrap_or(0)))
-                            }
-                        } else if cols.show_avg {
-                            format!("{} today · avg {}", format_hm(secs), format_hm(avg))
-                        } else {
-                            format!("{} today", format_hm(secs))
-                        };
-                        let (parent_rect, arrange) = row(
-                            app,
-                            ui,
-                            &p,
-                            &cols,
-                            RowInfo {
-                                id: task.id,
-                                parent_id: None,
-                                name: &task.name,
-                                is_sub: false,
-                                frac: secs as f32 / max_today as f32,
-                                color: p.task_color(task.id),
-                                stat: &stat,
-                                live,
-                                siblings_pos: idx,
-                                siblings_len: n,
-                                sub_count: subs.len(),
-                                is_dragged: dragged.is_some_and(|d| d.id == task.id),
-                                modal_open,
-                            },
-                        );
-                        if let Some(a) = arrange {
-                            pending_arrange = Some((task.id, top_ids.clone(), a));
-                        }
-
-                        let mut sub_blocks = Vec::with_capacity(subs.len());
-                        for (s_idx, sub) in subs.iter().enumerate() {
-                            let secs = app.task_secs_on_day(sub.id, day, now);
-                            let live = active_id.filter(|id| *id == sub.id).map(|_| {
+                        for (idx, task) in tops.iter().enumerate() {
+                            let subs = app.subtasks(task.id);
+                            let sub_ids: Vec<u64> = subs.iter().map(|s| s.id).collect();
+                            let secs = app.combined_secs_on_day(task.id, day, now);
+                            let avg = app.combined_avg_per_day(task.id, now);
+                            let live = active_id.filter(|id| *id == task.id).map(|_| {
                                 if paused {
                                     LiveState::Paused
                                 } else {
@@ -209,111 +201,423 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                                 }
                             });
                             let stat = if live.is_some() {
-                                format!("{} today", format_hms(app.active_secs(now).unwrap_or(0)))
+                                if cols.show_avg {
+                                    format!(
+                                        "{} today · avg {}",
+                                        format_hms(app.active_secs(now).unwrap_or(0)),
+                                        format_hm(avg)
+                                    )
+                                } else {
+                                    format!(
+                                        "{} today",
+                                        format_hms(app.active_secs(now).unwrap_or(0))
+                                    )
+                                }
+                            } else if cols.show_avg {
+                                format!("{} today · avg {}", format_hm(secs), format_hm(avg))
                             } else {
                                 format!("{} today", format_hm(secs))
                             };
-                            let (sub_rect, sub_arrange) = row(
+                            let (parent_rect, action) = row(
                                 app,
                                 ui,
                                 &p,
                                 &cols,
                                 RowInfo {
-                                    id: sub.id,
-                                    parent_id: Some(task.id),
-                                    name: &sub.name,
-                                    is_sub: true,
+                                    id: task.id,
+                                    parent_id: None,
+                                    name: &task.name,
+                                    is_sub: false,
                                     frac: secs as f32 / max_today as f32,
-                                    color: p.task_color(sub.id),
+                                    color: p.task_color(task.id),
                                     stat: &stat,
                                     live,
-                                    siblings_pos: s_idx,
-                                    siblings_len: subs.len(),
-                                    sub_count: 0,
-                                    is_dragged: dragged.is_some_and(|d| d.id == sub.id),
+                                    siblings_pos: idx,
+                                    siblings_len: n,
+                                    sub_count: subs.len(),
+                                    is_dragged: dragged.is_some_and(|d| d.id == task.id),
                                     modal_open,
                                 },
                             );
-                            if let Some(a) = sub_arrange {
-                                pending_arrange = Some((sub.id, sub_ids.clone(), a));
+                            if let Some(a) = action {
+                                pending_menu = Some((task.id, top_ids.clone(), a));
                             }
-                            sub_blocks.push(DropBlock {
-                                id: sub.id,
-                                top: sub_rect.top(),
-                                bottom: sub_rect.bottom(),
-                            });
-                        }
 
-                        let tail_rect = if app.sub_for == Some(task.id) {
-                            add_subtask_row(app, ui, &p, &cols, task.id)
-                        } else {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                ui.add_space(PARENT_PREFIX);
-                                if ghost_button(ui, &p, "+ subtask", 0.0, cols.row_h)
-                                    .on_hover_text("Add a subtask")
-                                    .clicked()
-                                {
-                                    app.sub_for = Some(task.id);
-                                    app.sub_name.clear();
-                                    app.focus_sub = true;
+                            let mut sub_blocks = Vec::with_capacity(subs.len());
+                            for (s_idx, sub) in subs.iter().enumerate() {
+                                let secs = app.task_secs_on_day(sub.id, day, now);
+                                let live = active_id.filter(|id| *id == sub.id).map(|_| {
+                                    if paused {
+                                        LiveState::Paused
+                                    } else {
+                                        LiveState::Running
+                                    }
+                                });
+                                let stat = if live.is_some() {
+                                    format!(
+                                        "{} today",
+                                        format_hms(app.active_secs(now).unwrap_or(0))
+                                    )
+                                } else {
+                                    format!("{} today", format_hm(secs))
+                                };
+                                let (sub_rect, sub_action) = row(
+                                    app,
+                                    ui,
+                                    &p,
+                                    &cols,
+                                    RowInfo {
+                                        id: sub.id,
+                                        parent_id: Some(task.id),
+                                        name: &sub.name,
+                                        is_sub: true,
+                                        frac: secs as f32 / max_today as f32,
+                                        color: p.task_color(sub.id),
+                                        stat: &stat,
+                                        live,
+                                        siblings_pos: s_idx,
+                                        siblings_len: subs.len(),
+                                        sub_count: 0,
+                                        is_dragged: dragged.is_some_and(|d| d.id == sub.id),
+                                        modal_open,
+                                    },
+                                );
+                                if let Some(a) = sub_action {
+                                    pending_menu = Some((sub.id, sub_ids.clone(), a));
                                 }
-                            })
-                            .response
-                            .rect
-                        };
+                                sub_blocks.push(DropBlock {
+                                    id: sub.id,
+                                    top: sub_rect.top(),
+                                    bottom: sub_rect.bottom(),
+                                });
+                            }
 
-                        project_blocks.push(DropBlock {
-                            id: task.id,
-                            top: parent_rect.top(),
-                            bottom: tail_rect.bottom(),
-                        });
-                        if sub_blocks.len() >= 2 {
-                            sub_groups.push((task.id, sub_blocks));
+                            let tail_rect = if app.sub_for == Some(task.id) {
+                                add_subtask_row(app, ui, &p, &cols, task.id)
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.add_space(PARENT_PREFIX);
+                                    if ghost_button(ui, &p, "+ subtask", 0.0, cols.row_h)
+                                        .on_hover_text("Add a subtask")
+                                        .clicked()
+                                    {
+                                        app.sub_for = Some(task.id);
+                                        app.sub_name.clear();
+                                        app.focus_sub = true;
+                                    }
+                                })
+                                .response
+                                .rect
+                            };
+
+                            project_blocks.push(DropBlock {
+                                id: task.id,
+                                top: parent_rect.top(),
+                                bottom: tail_rect.bottom(),
+                            });
+                            if sub_blocks.len() >= 2 {
+                                sub_groups.push((task.id, sub_blocks));
+                            }
+
+                            if idx + 1 < n {
+                                ui.add_space(6.0);
+                                divider(ui, &p);
+                                ui.add_space(6.0);
+                            }
                         }
 
-                        if idx + 1 < n {
-                            ui.add_space(6.0);
-                            divider(ui, &p);
-                            ui.add_space(6.0);
-                        }
-                    }
-
-                    let bounds_x = ui.min_rect().x_range();
-                    if let Some(drop) =
-                        handle_drop_group(ui, &p, &project_blocks, bounds_x, None, false, 24.0)
-                    {
-                        pending_drop = Some(drop);
-                    }
-                    for (parent_id, sub_blocks) in &sub_groups {
-                        if let Some(drop) = handle_drop_group(
-                            ui,
-                            &p,
-                            sub_blocks,
-                            bounds_x,
-                            Some(*parent_id),
-                            false,
-                            12.0,
-                        ) {
+                        let bounds_x = ui.min_rect().x_range();
+                        if let Some(drop) =
+                            handle_drop_group(ui, &p, &project_blocks, bounds_x, None, false, 24.0)
+                        {
                             pending_drop = Some(drop);
                         }
-                    }
-                });
+                        for (parent_id, sub_blocks) in &sub_groups {
+                            if let Some(drop) = handle_drop_group(
+                                ui,
+                                &p,
+                                sub_blocks,
+                                bounds_x,
+                                Some(*parent_id),
+                                false,
+                                12.0,
+                            ) {
+                                pending_drop = Some(drop);
+                            }
+                        }
+                    });
+            }
+
+            if archived_count > 0 {
+                ui.add_space(10.0);
+                archived_section(
+                    app,
+                    ui,
+                    &p,
+                    &archived_projects,
+                    &archived_subs,
+                    modal_open,
+                    &mut pending_menu,
+                );
+            }
         });
 
     if let Some((drag_id, target_id, after)) = pending_drop {
         app.reorder_task(drag_id, target_id, after);
     }
-    if let Some((id, siblings, action)) = pending_arrange {
+    if let Some((id, siblings, action)) = pending_menu {
         match action {
-            ArrangeAction::Move(pos) => {
+            RowMenuAction::Move(pos) => {
                 app.move_task_in_list(id, &siblings, pos);
             }
-            ArrangeAction::SortSubtasksAsc => {
+            RowMenuAction::SortSubtasksAsc => {
                 app.sort_subtasks_by_name(id);
             }
+            RowMenuAction::Rename => {
+                app.rename_text = app.task_name(id);
+                app.rename_id = Some(id);
+                app.focus_rename = true;
+            }
+            RowMenuAction::Archive => app.complete_task(id),
+            RowMenuAction::Unarchive => app.set_archived(id, false),
+            RowMenuAction::Delete => app.task_delete = Some(id),
         }
     }
+}
+
+fn add_project_form(app: &mut TrackerApp, ui: &mut Ui, p: &Palette) {
+    let scale = p.text_scale;
+    card(p)
+        .inner_margin(egui::Margin {
+            left: 12,
+            right: 12,
+            top: 10,
+            bottom: 10,
+        })
+        .show(ui, |ui| {
+            fill_width(ui);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let add_w = button_width(scale, 3).max(64.0);
+                let cancel_w = button_width(scale, 6).max(68.0);
+                let field_w = (ui.available_width() - add_w - cancel_w - 16.0).max(100.0);
+                let field = ui.add_sized(
+                    [field_w, CONTROL_HEIGHT],
+                    egui::TextEdit::singleline(&mut app.new_project).hint_text("New project name"),
+                );
+                if app.focus_project {
+                    field.request_focus();
+                    app.focus_project = false;
+                }
+                let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if primary_button(ui, p, "Add", add_w).clicked() || enter {
+                    let name = app.new_project.clone();
+                    if name.trim().is_empty() {
+                        app.focus_project = true;
+                    } else {
+                        app.add_task(&name, None);
+                        app.new_project.clear();
+                        app.adding_project = false;
+                        app.focus_project = false;
+                    }
+                }
+                if ghost_button(ui, p, "Cancel", cancel_w, CONTROL_HEIGHT).clicked() {
+                    app.adding_project = false;
+                    app.new_project.clear();
+                    app.focus_project = false;
+                }
+            });
+        });
+}
+
+fn archived_section(
+    app: &mut TrackerApp,
+    ui: &mut Ui,
+    p: &Palette,
+    archived_projects: &[Task],
+    archived_subs: &[(u64, String, String)],
+    modal_open: bool,
+    pending: &mut Option<(u64, Vec<u64>, RowMenuAction)>,
+) {
+    let total = archived_projects.len() + archived_subs.len();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (label, tip) = if app.archived_open {
+            ("▾  Archived", "Hide archived projects")
+        } else {
+            ("▸  Archived", "Show archived projects")
+        };
+        if ghost_button(ui, p, label, 0.0, CONTROL_HEIGHT)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            app.archived_open = !app.archived_open;
+        }
+        muted_tag(ui, p, &total.to_string());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if app.archived_open {
+                ui.label(
+                    RichText::new("Right-click to manage")
+                        .size(p.small())
+                        .color(p.faint),
+                );
+            }
+        });
+    });
+    if !app.archived_open {
+        return;
+    }
+    ui.add_space(6.0);
+    card(p)
+        .inner_margin(egui::Margin {
+            left: 12,
+            right: 12,
+            top: 6,
+            bottom: 6,
+        })
+        .show(ui, |ui| {
+            fill_width(ui);
+            let mut first = true;
+            for task in archived_projects {
+                if !first {
+                    divider(ui, p);
+                }
+                first = false;
+                archived_row(
+                    app,
+                    ui,
+                    p,
+                    task.id,
+                    &task.name,
+                    false,
+                    p.task_color(task.id),
+                    modal_open,
+                    pending,
+                );
+            }
+            for (id, parent, name) in archived_subs {
+                if !first {
+                    divider(ui, p);
+                }
+                first = false;
+                let label = format!("{parent} / {name}");
+                archived_row(
+                    app,
+                    ui,
+                    p,
+                    *id,
+                    &label,
+                    true,
+                    p.task_color(*id),
+                    modal_open,
+                    pending,
+                );
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn archived_row(
+    app: &mut TrackerApp,
+    ui: &mut Ui,
+    p: &Palette,
+    id: u64,
+    label: &str,
+    is_sub: bool,
+    color: egui::Color32,
+    modal_open: bool,
+    pending: &mut Option<(u64, Vec<u64>, RowMenuAction)>,
+) {
+    let scale = p.text_scale;
+    let row_h = (28.0 * scale).clamp(26.0, 34.0);
+    if app.rename_id == Some(id) {
+        inline_rename_editor(app, ui, p, id, PARENT_PREFIX, 0.0, ACCENT_W, color);
+        return;
+    }
+    let full_w = ui.available_width();
+    let resp = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.set_min_width(full_w);
+        ui.allocate_ui_with_layout(
+            egui::vec2(full_w, row_h),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(egui::vec2(full_w, row_h));
+                ui.add_space(PARENT_PREFIX);
+                ui.add(
+                    egui::Label::new(RichText::new(label).color(p.dim))
+                        .truncate()
+                        .selectable(false),
+                );
+            },
+        );
+    });
+    let rect = resp.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.top() + 2.0),
+            egui::vec2(ACCENT_W, (rect.height() - 4.0).max(2.0)),
+        ),
+        egui::CornerRadius::same(2),
+        color,
+    );
+    if let Some(action) = archived_row_menu(ui, p, rect, id, is_sub, modal_open) {
+        *pending = Some((id, Vec::new(), action));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn inline_rename_editor(
+    app: &mut TrackerApp,
+    ui: &mut Ui,
+    p: &Palette,
+    id: u64,
+    prefix: f32,
+    bar_x_offset: f32,
+    bar_w: f32,
+    color: egui::Color32,
+) -> egui::Rect {
+    let scale = p.text_scale;
+    let save_w = button_width(scale, 4).max(60.0);
+    let cancel_w = button_width(scale, 6).max(64.0);
+    let resp = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.set_min_width(ui.available_width());
+        ui.add_space(prefix);
+        let field_w = (ui.available_width() - save_w - cancel_w - 12.0).max(100.0);
+        let field = ui.add_sized(
+            [field_w, CONTROL_HEIGHT],
+            egui::TextEdit::singleline(&mut app.rename_text),
+        );
+        if app.focus_rename {
+            field.request_focus();
+            app.focus_rename = false;
+        }
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.add_space(6.0);
+        if primary_button(ui, p, "Save", save_w).clicked() || enter {
+            let name = app.rename_text.clone();
+            app.rename_task(id, &name);
+            app.rename_id = None;
+            app.focus_rename = false;
+        }
+        ui.add_space(4.0);
+        if ghost_button(ui, p, "Cancel", cancel_w, CONTROL_HEIGHT).clicked() {
+            app.rename_id = None;
+            app.focus_rename = false;
+        }
+    });
+    let rect = resp.response.rect;
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(rect.left() + bar_x_offset, rect.top() + 2.0),
+            egui::vec2(bar_w, (rect.height() - 4.0).max(2.0)),
+        ),
+        egui::CornerRadius::same(2),
+        color,
+    );
+    rect
 }
 
 fn add_subtask_row(
@@ -437,7 +741,16 @@ fn row(
     p: &Palette,
     cols: &Columns,
     info: RowInfo<'_>,
-) -> (egui::Rect, Option<ArrangeAction>) {
+) -> (egui::Rect, Option<RowMenuAction>) {
+    if app.rename_id == Some(info.id) {
+        let (prefix, bar_x, bar_w) = if info.is_sub {
+            (SUB_PREFIX, INDENT + TREE_W, SUB_BAR_W)
+        } else {
+            (PARENT_PREFIX, 0.0, ACCENT_W)
+        };
+        let rect = inline_rename_editor(app, ui, p, info.id, prefix, bar_x, bar_w, info.color);
+        return (rect, None);
+    }
     let mut clicked: Option<RowAction> = None;
     let mut grip_rect = egui::Rect::NOTHING;
     let mut buttons_left = f32::INFINITY;
@@ -608,7 +921,7 @@ fn row(
         .min(rect.right())
         .max(rect.left() + 10.0);
     let drag_rect = egui::Rect::from_min_max(rect.min, egui::pos2(drag_right, rect.max.y));
-    let (grip_hot, arrange) = row_drag_and_arrange(
+    let (grip_hot, menu_action) = row_drag_and_arrange(
         ui,
         p,
         drag_rect,
@@ -646,5 +959,5 @@ fn row(
         egui::CornerRadius::same(2),
         info.color,
     );
-    (rect, arrange)
+    (rect, menu_action)
 }

@@ -18,7 +18,6 @@ mod ui_history;
 mod ui_kit;
 #[cfg(windows)]
 mod ui_mini;
-mod ui_projects;
 mod ui_today;
 
 use app::TrackerApp;
@@ -138,7 +137,7 @@ Usage:
   task-time-tracker --help
 
 Shortcuts in the window:
-  1-4                            Track / Log / Stats / Projects
+  1-3                            Track / Log / Stats
   Ctrl+Q                         Quit (asks first while a timer runs)
   Ctrl+H                         Hide the window; a running timer keeps counting
   ? or F1                        Keyboard shortcuts

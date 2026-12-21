@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32, Margin, RichText, Ui};
 
-use crate::app::{Tab, TrackerApp};
+use crate::app::TrackerApp;
 use crate::model::{TimeEntry, day_of, format_clock, format_hm, format_hms, now_ts, today};
 use crate::theme::Palette;
 use crate::ui_kit::{
@@ -122,10 +122,10 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                     &p,
                     "○",
                     "No projects yet",
-                    "Create a project in Projects, then log or edit time here.",
-                    Some("Go to Projects"),
+                    "Create a project in Track, then log or edit time here.",
+                    Some("Add a project"),
                 ) {
-                    app.tab = Tab::Projects;
+                    app.open_add_project();
                 }
                 return;
             }

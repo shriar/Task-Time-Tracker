@@ -7,11 +7,15 @@ small platform differences.
 ![Track tab on Omarchy](screenshot/track.png)
 
 ## Features
-- Projects + subtasks — add, **rename**, **drag-and-drop reorder** (move to
-  top, bottom, or anywhere; right-click a row for the arrange menu),
-  **complete**, **archive**/unarchive, delete (with a confirmation listing the
-  affected subtasks and logged time; archived projects hide from Track but
-  keep their Log & Stats history)
+- Projects + subtasks on **Track** — add a project with the minimal **+**
+  button, **rename**, **drag-and-drop reorder** (move to top, bottom, or
+  anywhere), **complete**, **archive**, or delete. **Right-click any project
+  or subtask** for the menu with arrange, rename, archive/complete, and delete
+  options (delete asks first and lists the affected subtasks and logged time).
+  Archived projects and completed subtasks move to a collapsible **Archived**
+  dropdown below the active projects; ongoing projects never appear there.
+  Archived items keep their Log & Stats history and can be restored from the
+  same right-click menu
 - One active timer at a time (starting another auto-stops the current one),
   with **Pause / Resume** and **Stop** from the live row, the top bar, the
   mini timer, and the Omarchy bar timer popup
@@ -29,14 +33,15 @@ small platform differences.
   vanishes by itself; nothing stops — the project simply keeps being tracked
   as a normal elapsed timer. From the CLI: `task-time-tracker pomodoro <id> [minutes]`.
 - Live elapsed counter, per-project today + average, progress bars
-- **Track / Log / Stats / Projects** tabs, 7-day / 30-day charts, plus a
+- **Track / Log / Stats** tabs, 7-day / 30-day charts, plus a
   time-by-project pie chart and project averages on Stats
 - **Log tab**: browse any day, see the per-project breakdown, and **add,
   edit, or remove individual time entries** (project/subtask, start, end)
 - **Responsive layout**: rows stay readable down to the minimum window size
   (names never get squeezed out by stats or action buttons)
-- Keyboard shortcuts: `1`–`4` tabs, `Ctrl+Q` quit (asks first while a timer
-  runs), `Ctrl+H` hide, `?`/`F1` shortcut help, `Esc` close help
+- Keyboard shortcuts: `1`–`3` tabs, `Ctrl+Q` quit (asks first while a timer
+  runs), `Ctrl+H` hide, `?`/`F1` shortcut help, `Esc` close help; right-click
+  a Track row for project options
 - Closing the window hides it (and a running timer keeps counting); quit with
   `Ctrl+Q` or `task-time-tracker quit`
 - Quitting or a crash stops a running timer on exit or next start

@@ -14,14 +14,13 @@ use crate::tray::{self, AppTray, MENU_QUIT, MENU_SHOW};
 use crate::ui_mini;
 #[cfg(target_os = "linux")]
 use crate::{ipc, state};
-use crate::{ui_graph, ui_history, ui_projects, ui_today};
+use crate::{ui_graph, ui_history, ui_today};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Track,
     Log,
     Stats,
-    Projects,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +80,12 @@ pub struct TrackerApp {
     pub entry_delete: Option<u64>,
     /// Task waiting for the "Delete project?" confirmation dialog.
     pub task_delete: Option<u64>,
+    /// Inline "new project" form open on Track.
+    pub adding_project: bool,
+    /// Collapsible archived projects section on Track.
+    pub archived_open: bool,
     /// One-shot focus requests for inline editor fields.
+    pub focus_project: bool,
     pub focus_rename: bool,
     pub focus_sub: bool,
     /// Running pomodoro focus block or its break, if any.
@@ -151,7 +155,6 @@ impl TrackerApp {
             .map(|s| match s.to_lowercase().as_str() {
                 "log" => Tab::Log,
                 "stats" => Tab::Stats,
-                "projects" => Tab::Projects,
                 _ => Tab::Track,
             })
             .unwrap_or(Tab::Track);
@@ -170,6 +173,9 @@ impl TrackerApp {
             log_editor: None,
             entry_delete: None,
             task_delete: None,
+            adding_project: false,
+            archived_open: false,
+            focus_project: false,
             focus_rename: false,
             focus_sub: false,
             pomodoro: None,
@@ -503,6 +509,10 @@ impl TrackerApp {
                 self.sub_for = None;
                 self.sub_name.clear();
                 self.focus_sub = false;
+            } else if self.adding_project {
+                self.adding_project = false;
+                self.new_project.clear();
+                self.focus_project = false;
             }
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
@@ -536,9 +546,6 @@ impl TrackerApp {
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Num3)) {
                 self.tab = Tab::Stats;
-            }
-            if ctx.input(|i| i.key_pressed(egui::Key::Num4)) {
-                self.tab = Tab::Projects;
             }
         }
     }
@@ -598,7 +605,7 @@ impl TrackerApp {
                             ui.set_width(420.0);
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new("Keyboard shortcuts")
+                                    egui::RichText::new("Shortcuts")
                                         .size(18.0 * p.text_scale)
                                         .strong(),
                                 );
@@ -617,7 +624,8 @@ impl TrackerApp {
                             ui_kit::divider(ui, &p);
                             ui.add_space(10.0);
                             let rows = [
-                                ("1 – 4", "Switch tab"),
+                                ("1 – 3", "Switch tab"),
+                                ("Right-click", "Rename, archive or delete"),
                                 ("Ctrl+Q", "Quit (asks if a timer is running)"),
                                 ("Ctrl+H", "Hide window (timer keeps running)"),
                                 ("?", "Toggle this help"),
@@ -1549,6 +1557,14 @@ impl TrackerApp {
             .unwrap_or_else(|| "(deleted)".to_owned())
     }
 
+    /// Switch to Track and open the inline add-project form focused.
+    pub fn open_add_project(&mut self) {
+        self.tab = Tab::Track;
+        self.adding_project = true;
+        self.focus_project = true;
+        self.new_project.clear();
+    }
+
     /// Open the modal editor for a new manual entry on `day`.
     pub fn open_add_entry(&mut self, day: NaiveDate) {
         let tasks = self.picker_tasks();
@@ -1782,7 +1798,7 @@ impl TrackerApp {
             .collect()
     }
 
-    /// Top-level archived projects (Projects tab).
+    /// Top-level archived projects (Track's Archived dropdown).
     pub fn archived_projects(&self) -> Vec<Task> {
         self.db
             .tasks
@@ -1792,7 +1808,7 @@ impl TrackerApp {
             .collect()
     }
 
-    /// All top-level projects (Projects tab).
+    /// All top-level projects (active and archived).
     pub fn all_projects(&self) -> Vec<Task> {
         self.db
             .tasks
@@ -1812,7 +1828,7 @@ impl TrackerApp {
             .collect()
     }
 
-    /// All subtasks including archived (Projects/Log tabs).
+    /// All subtasks including archived (Log tab, archived dropdown).
     pub fn all_subtasks(&self, parent: u64) -> Vec<Task> {
         self.db
             .tasks
@@ -1950,15 +1966,16 @@ impl eframe::App for TrackerApp {
     /// Runs before every frame, and also while the window is hidden whenever
     /// something asks for a repaint (IPC command, theme change, tray tick).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Close inline editors when their tab is no longer showing.
-        if self.tab != Tab::Projects {
+        // Close inline editors when leaving Track.
+        if self.tab != Tab::Track {
             self.rename_id = None;
             self.focus_rename = false;
-        }
-        if self.tab != Tab::Track {
             self.sub_for = None;
             self.sub_name.clear();
             self.focus_sub = false;
+            self.adding_project = false;
+            self.new_project.clear();
+            self.focus_project = false;
         }
         // Finish pomodoro phases on time, even when the window is hidden
         // (a repaint is scheduled for the phase boundary below).
@@ -2097,7 +2114,6 @@ impl eframe::App for TrackerApp {
                         (Tab::Track, "Track"),
                         (Tab::Log, "Log"),
                         (Tab::Stats, "Stats"),
-                        (Tab::Projects, "Projects"),
                     ] {
                         if nav_button(ui, &palette, label, self.tab == tab, 0.0, tab_pad).clicked()
                         {
@@ -2110,7 +2126,7 @@ impl eframe::App for TrackerApp {
                             ui,
                             &palette,
                             "?",
-                            "Keyboard shortcuts (?)",
+                            "Shortcuts (?)",
                             CONTROL_HEIGHT,
                             CONTROL_HEIGHT,
                             Kind::Ghost,
@@ -2254,7 +2270,6 @@ impl eframe::App for TrackerApp {
                 Tab::Track => ui_today::show(self, ui),
                 Tab::Log => ui_history::show(self, ui),
                 Tab::Stats => ui_graph::show(self, ui),
-                Tab::Projects => ui_projects::show(self, ui),
             });
 
         let ctx = ui.ctx().clone();
@@ -2589,6 +2604,9 @@ mod tests {
             log_editor: None,
             entry_delete: None,
             task_delete: None,
+            adding_project: false,
+            archived_open: false,
+            focus_project: false,
             focus_rename: false,
             focus_sub: false,
             pomodoro: None,
@@ -2648,6 +2666,19 @@ mod tests {
         let reloaded = Db::load(&app.data_path);
         assert_eq!(reloaded.tasks.len(), 2);
         assert_eq!(reloaded.tasks[0].name, "Beta");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn open_add_project_switches_to_track_and_focuses_form() {
+        let (mut app, dir) = test_app("add-project");
+        app.tab = Tab::Stats;
+        app.new_project = "old text".to_owned();
+        app.open_add_project();
+        assert!(app.tab == Tab::Track);
+        assert!(app.adding_project);
+        assert!(app.focus_project);
+        assert!(app.new_project.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3283,7 +3314,7 @@ mod tests {
         let sz = app.db.tasks[3].id;
         let sb = app.db.tasks[4].id;
 
-        // Track/Projects preserve custom order rather than sorting by id.
+        // Track preserves custom order rather than sorting by id.
         let names = |app: &TrackerApp| -> Vec<String> {
             app.active_projects().into_iter().map(|t| t.name).collect()
         };

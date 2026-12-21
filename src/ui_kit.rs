@@ -20,6 +20,8 @@ pub enum Kind {
     AccentGhost,
     Danger,
     DangerConfirm,
+    /// Small transparent stepper button shown inside the live timer chip.
+    ChipStep,
 }
 
 struct Look {
@@ -107,6 +109,16 @@ fn look(p: &Palette, kind: Kind) -> Look {
             fg: p.red,
             hover_fg: p.red,
             active_fg: p.red,
+        },
+        Kind::ChipStep => Look {
+            fill: transparent,
+            hover: p.mix(p.card(), p.accent, 0.28),
+            active: p.mix(p.card(), p.accent, 0.36),
+            stroke: transparent,
+            hover_stroke: transparent,
+            fg: p.accent,
+            hover_fg: p.accent,
+            active_fg: p.accent,
         },
     }
 }
@@ -242,6 +254,7 @@ pub fn nav_button(
     label: &str,
     selected: bool,
     min_width: f32,
+    pad_x: f32,
 ) -> Response {
     let kind = if selected {
         Kind::SoftAccent
@@ -254,9 +267,29 @@ pub fn nav_button(
         label,
         min_width,
         CONTROL_HEIGHT,
-        egui::vec2(11.0, 4.0),
+        egui::vec2(pad_x, 4.0),
         kind,
     )
+}
+
+/// Compact `−` / `+` stepper button inside the live timer chip.
+pub fn chip_step_button(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: &str,
+    tooltip: &str,
+    width: f32,
+) -> Response {
+    styled_button(
+        ui,
+        p,
+        icon,
+        width,
+        22.0,
+        egui::vec2(0.0, 0.0),
+        Kind::ChipStep,
+    )
+    .on_hover_text(tooltip)
 }
 
 pub fn segment_button(

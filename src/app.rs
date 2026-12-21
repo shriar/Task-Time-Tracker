@@ -33,9 +33,12 @@ pub enum MovePos {
 }
 
 use crate::ui_kit::{
-    self, CONTENT_MARGIN_X, CONTROL_HEIGHT, Kind, button, danger_confirm_button, icon_action,
-    nav_button, primary_button, soft_button,
+    self, CONTENT_MARGIN_X, CONTROL_HEIGHT, Kind, button, chip_step_button, danger_confirm_button,
+    icon_action, nav_button, primary_button, soft_button,
 };
+
+/// Time added or removed by one click on the live timer's `−` / `+` buttons.
+const ADJUST_STEP_SECS: i64 = 5 * 60;
 
 /// Inline modal editor for adding or editing one time-log entry.
 pub struct EntryEditor {
@@ -1259,6 +1262,29 @@ impl TrackerApp {
             .map(|e| e.duration_secs(now))
     }
 
+    /// Add (positive `delta_secs`) or subtract (negative) time from the
+    /// active timer, running or paused. Moving the recorded start keeps the
+    /// Log's start/end range and the duration in agreement; subtracting stops
+    /// at zero. Returns true when the entry changed.
+    pub fn adjust_running(&mut self, delta_secs: i64) -> bool {
+        let now = now_ts();
+        let Some(entry) = self.db.entries.iter_mut().find(|e| e.is_active()) else {
+            return false;
+        };
+        let elapsed = entry.duration_secs(now);
+        let delta = if delta_secs >= 0 {
+            delta_secs
+        } else {
+            delta_secs.max(-elapsed)
+        };
+        if delta == 0 {
+            return false;
+        }
+        entry.start -= delta;
+        self.persist();
+        true
+    }
+
     /// Start a timer; stops any other active timer (and pomodoro) first.
     pub fn start(&mut self, task_id: u64) {
         let now = now_ts();
@@ -2062,14 +2088,19 @@ impl eframe::App for TrackerApp {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    // Tighten the tabs slightly at the 520 px minimum width to
+                    // leave room for the timer's adjustment buttons.
+                    let compact_tabs = ui.available_width() < 560.0;
+                    ui.spacing_mut().item_spacing.x = if compact_tabs { 3.0 } else { 4.0 };
+                    let tab_pad = if compact_tabs { 8.0 } else { 11.0 };
                     for (tab, label) in [
                         (Tab::Track, "Track"),
                         (Tab::Log, "Log"),
                         (Tab::Stats, "Stats"),
                         (Tab::Projects, "Projects"),
                     ] {
-                        if nav_button(ui, &palette, label, self.tab == tab, 0.0).clicked() {
+                        if nav_button(ui, &palette, label, self.tab == tab, 0.0, tab_pad).clicked()
+                        {
                             self.tab = tab;
                         }
                     }
@@ -2096,22 +2127,45 @@ impl eframe::App for TrackerApp {
                                 Some(p) => (format_mmss(p.remaining(now)), true),
                                 None => (format_hms(secs), false),
                             };
+                            let adjust = !is_pomodoro;
                             let cw = (palette.small() * 0.6).max(1.0);
                             let time_w = time_text.chars().count() as f32 * cw;
                             let marker_w = if is_pomodoro || paused { 10.0 } else { 7.0 };
-                            // Normal buttons fit when there is room for two
-                            // 26 px buttons and a padded chip; below that use
-                            // tighter buttons, spacing and chip padding so the
-                            // controls stay visible at the 520 px minimum.
-                            let normal_base = 64.0 + 18.0 + marker_w + 6.0 + time_w;
+                            // Normal controls: two 26 px exit buttons and a
+                            // chip carrying the marker, −/+ steppers around
+                            // the time, and (when they fit) paused/name.
+                            let normal_exits = 26.0 * 2.0 + 6.0 * 2.0;
+                            let normal_chip = if adjust {
+                                18.0 + marker_w + 3.0 * 6.0 + 22.0 * 2.0 + time_w
+                            } else {
+                                18.0 + marker_w + 6.0 + time_w
+                            };
+                            let normal_base = normal_exits + normal_chip;
                             let compact = room < normal_base + 4.0;
-                            let (btn_w, gap, pad, inner_gap) = if compact {
-                                (24.0, 4.0, 6.0, 4.0)
+                            let (btn_w, gap, pad, chip_gap) = if compact {
+                                if adjust {
+                                    // No marker at compact widths: the chip
+                                    // is [− time +] flanked by Pause and Stop.
+                                    (24.0, 4.0, 4.0, 2.0)
+                                } else {
+                                    (24.0, 4.0, 6.0, 4.0)
+                                }
                             } else {
                                 (26.0, 6.0, 9.0, 6.0)
                             };
+                            let step_w = if compact { 20.0 } else { 22.0 };
                             let exits = btn_w * 2.0 + gap * 2.0;
-                            let base = exits + pad * 2.0 + marker_w + inner_gap + time_w;
+                            let base = exits
+                                + pad * 2.0
+                                + if adjust {
+                                    if compact {
+                                        2.0 * step_w + 2.0 * chip_gap + time_w
+                                    } else {
+                                        marker_w + 3.0 * chip_gap + 2.0 * step_w + time_w
+                                    }
+                                } else {
+                                    marker_w + chip_gap + time_w
+                                };
                             if room > base + 2.0 {
                                 ui.spacing_mut().item_spacing.x = gap;
                                 if icon_action(
@@ -2147,13 +2201,13 @@ impl eframe::App for TrackerApp {
                                 }
                                 // The paused word, then the task name, only
                                 // appear when they fit without crowding.
-                                let paused_extra = if paused { inner_gap + 6.0 * cw } else { 0.0 };
+                                let paused_extra = if paused { chip_gap + 6.0 * cw } else { 0.0 };
                                 let show_paused = paused && room > base + paused_extra + 2.0;
                                 let used_paused = if show_paused { paused_extra } else { 0.0 };
-                                let name_budget = room - base - used_paused - inner_gap - 2.0;
+                                let name_budget = room - base - used_paused - chip_gap - 2.0;
                                 let name_chars =
                                     (name_budget / cw).floor().clamp(0.0, 18.0) as usize;
-                                running_chip(
+                                let delta = running_chip(
                                     ui,
                                     &palette,
                                     name,
@@ -2164,6 +2218,13 @@ impl eframe::App for TrackerApp {
                                     if name_chars >= 12 { name_chars } else { 0 },
                                     compact,
                                 );
+                                if delta != 0 {
+                                    self.adjust_running(delta);
+                                    // A paused timer only repaints once a
+                                    // second otherwise; show the new frozen
+                                    // time right away.
+                                    ui.ctx().request_repaint();
+                                }
                             }
                         }
                     });
@@ -2277,6 +2338,18 @@ fn short_name(name: &str, max_chars: usize) -> String {
     out
 }
 
+/// Minutes delta for one `−` / `+` click: 5 minutes normally, 10 with Shift
+/// or the secondary mouse button.
+fn step_adjust_delta(clicked: bool, secondary: bool, shift: bool, direction: i64) -> i64 {
+    if secondary || (clicked && shift) {
+        direction * 2 * ADJUST_STEP_SECS
+    } else if clicked {
+        direction * ADJUST_STEP_SECS
+    } else {
+        0
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn running_chip(
     ui: &mut egui::Ui,
@@ -2288,12 +2361,13 @@ fn running_chip(
     show_paused_word: bool,
     name_chars: usize,
     compact: bool,
-) {
+) -> i64 {
     let name = if name_chars > 0 {
         short_name(name, name_chars)
     } else {
         String::new()
     };
+    let adjust = !pomodoro;
     let fill = if paused {
         p.mix(p.card(), p.track, 0.32)
     } else {
@@ -2305,8 +2379,20 @@ fn running_chip(
         p.mix(p.card(), p.accent, 0.32)
     };
     let time_color = if paused { p.dim } else { p.accent };
-    let pad = if compact { 6 } else { 9 };
-    let gap = if compact { 4.0 } else { 6.0 };
+    let pad = if compact {
+        if adjust { 4 } else { 6 }
+    } else {
+        9
+    };
+    let gap = if compact {
+        if adjust { 2.0 } else { 4.0 }
+    } else {
+        6.0
+    };
+    let step_w = if compact { 20.0 } else { 22.0 };
+    // At the 520 px minimum there isn't room for the status dot alongside
+    // the stepper; the soft accent fill and row still identify the timer.
+    let show_marker = !compact || !adjust;
     egui::Frame::new()
         .fill(fill)
         .stroke(egui::Stroke::new(1.0, border))
@@ -2319,40 +2405,70 @@ fn running_chip(
         })
         .show(ui, |ui| {
             // The top bar lays out right-to-left, so emit the chip's parts in
-            // reverse: timer, paused marker, name, then dot.
+            // reverse: +, time, −, paused word, name, then status marker.
+            // That reads as `● Name paused − 00:00:00 +` on wide windows and
+            // `− 00:00:00 +` at narrow widths.
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
+                let mut delta = 0i64;
+                let shift = ui.input(|i| i.modifiers.shift);
+                if adjust {
+                    let plus = chip_step_button(
+                        ui,
+                        p,
+                        "+",
+                        "Add 5 minutes (Shift-click or right-click: 10 minutes)",
+                        step_w,
+                    );
+                    delta += step_adjust_delta(plus.clicked(), plus.secondary_clicked(), shift, 1);
+                }
                 ui.label(
                     egui::RichText::new(time_text)
                         .size(p.small())
                         .strong()
                         .color(time_color),
                 );
+                if adjust {
+                    let minus = chip_step_button(
+                        ui,
+                        p,
+                        "−",
+                        "Subtract 5 minutes (Shift-click or right-click: 10 minutes)",
+                        step_w,
+                    );
+                    delta +=
+                        step_adjust_delta(minus.clicked(), minus.secondary_clicked(), shift, -1);
+                }
                 if paused && show_paused_word {
                     ui.label(egui::RichText::new("paused").size(p.small()).color(p.dim));
                 }
                 if !name.is_empty() {
                     ui.label(egui::RichText::new(name).size(p.small()).color(p.text));
                 }
-                if pomodoro {
-                    ui.label(
-                        egui::RichText::new(if paused { "󱫞" } else { "󱎫" })
-                            .size(p.small() + 1.0)
-                            .color(if paused { p.faint } else { p.accent }),
-                    );
-                } else if paused {
-                    ui.label(
-                        egui::RichText::new("⏸")
-                            .size(p.small() + 1.0)
-                            .color(p.faint),
-                    );
-                } else {
-                    let (dot, _) =
-                        ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.0, p.accent);
+                if show_marker {
+                    if pomodoro {
+                        ui.label(
+                            egui::RichText::new(if paused { "󱫞" } else { "󱎫" })
+                                .size(p.small() + 1.0)
+                                .color(if paused { p.faint } else { p.accent }),
+                        );
+                    } else if paused {
+                        ui.label(
+                            egui::RichText::new("⏸")
+                                .size(p.small() + 1.0)
+                                .color(p.faint),
+                        );
+                    } else {
+                        let (dot, _) =
+                            ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.0, p.accent);
+                    }
                 }
-            });
-        });
+                delta
+            })
+            .inner
+        })
+        .inner
 }
 
 /// What to do about the app window's floating size on this observation.
@@ -2597,6 +2713,75 @@ mod tests {
         app.start(a);
         app.rename_task(a, "Alpha renamed");
         assert_eq!(bar_state(&app).task.as_deref(), Some("Alpha renamed"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn step_adjust_clicks_use_five_or_ten_minutes() {
+        assert_eq!(step_adjust_delta(true, false, false, 1), 300);
+        assert_eq!(step_adjust_delta(true, false, false, -1), -300);
+        assert_eq!(step_adjust_delta(true, false, true, 1), 600);
+        assert_eq!(step_adjust_delta(true, false, true, -1), -600);
+        assert_eq!(step_adjust_delta(false, true, false, 1), 600);
+        assert_eq!(step_adjust_delta(false, true, false, -1), -600);
+        assert_eq!(step_adjust_delta(false, false, true, 1), 0);
+        assert_eq!(step_adjust_delta(false, false, false, 1), 0);
+    }
+
+    #[test]
+    fn adjust_running_timer_adds_and_subtracts_time() {
+        let (mut app, dir) = test_app("adjust");
+        app.add_task("Focus", None);
+        let task_id = app.db.tasks[0].id;
+        let now = now_ts();
+        let entry_id = app.db.alloc_id();
+        app.db.entries.push(TimeEntry {
+            id: entry_id,
+            task_id,
+            start: now - 100,
+            end: None,
+            paused_at: None,
+            paused_secs: 0,
+        });
+        // Pause at `now` so the elapsed duration stays deterministic.
+        assert!(app.db.entries[0].pause_at(now));
+        assert_eq!(app.active_secs(now), Some(100));
+        assert_eq!(app.active_secs(now + 50), Some(100));
+
+        // One 5-minute step, plus the ten-minute jump.
+        assert!(app.adjust_running(ADJUST_STEP_SECS));
+        assert_eq!(app.active_secs(now), Some(400));
+        assert_eq!(app.db.entries[0].start, now - 400);
+        #[cfg(target_os = "linux")]
+        {
+            let st = bar_state(&app);
+            assert!(st.paused);
+            assert_eq!(st.elapsed_secs, Some(400));
+        }
+        assert!(app.adjust_running(2 * ADJUST_STEP_SECS));
+        assert_eq!(app.active_secs(now), Some(1000));
+
+        // Subtracting reaches zero and then becomes a no-op.
+        assert!(app.adjust_running(-ADJUST_STEP_SECS));
+        assert_eq!(app.active_secs(now), Some(700));
+        assert!(app.adjust_running(-ADJUST_STEP_SECS));
+        assert_eq!(app.active_secs(now), Some(400));
+        assert!(app.adjust_running(-ADJUST_STEP_SECS));
+        assert_eq!(app.active_secs(now), Some(100));
+        assert!(app.adjust_running(-ADJUST_STEP_SECS));
+        assert_eq!(app.active_secs(now), Some(0));
+        assert!(!app.adjust_running(-ADJUST_STEP_SECS));
+
+        // Adding again, then stopping, keeps the recorded start and end in
+        // agreement with the adjusted duration across a reload.
+        assert!(app.adjust_running(ADJUST_STEP_SECS));
+        assert_eq!(app.active_secs(now), Some(300));
+        app.stop_running();
+        let reloaded = Db::load(&app.data_path);
+        let saved = reloaded.entries.iter().find(|e| e.id == entry_id).unwrap();
+        assert_eq!(saved.start, now - 300);
+        assert_eq!(saved.end, Some(now));
+        assert_eq!(saved.duration_secs(now + 9999), 300);
         let _ = std::fs::remove_dir_all(dir);
     }
 

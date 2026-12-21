@@ -17,6 +17,10 @@ small platform differences.
   mini timer, and the Omarchy bar timer popup
 - Pausing freezes the elapsed time without ending the session; resuming skips
   the paused interval so totals and charts only count tracked time
+- **Adjust a live timer**: the **−** and **+** buttons in the top bar timer
+  move the tracked time by 5 minutes per click (Shift-click or right-click for
+  10 minutes). Adding moves the recorded start earlier so Log and Stats agree;
+  subtracting stops at zero. Works while running or paused.
 - **Pomodoro** — click the stopwatch button on any project or subtask row to
   pick a countdown length (default 25 minutes, presets 15/25/45/60, any custom
   1–180). The project is tracked while the countdown runs, with Pause /

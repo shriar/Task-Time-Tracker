@@ -66,7 +66,6 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
     let paused = active_id.is_some() && app.paused_task_id() == active_id;
 
     let tops = app.active_projects();
-    let top_ids: Vec<u64> = tops.iter().map(|t| t.id).collect();
     let archived_projects = app.archived_projects();
     let mut archived_subs: Vec<(u64, String, String)> = Vec::new();
     for parent in &tops {
@@ -137,7 +136,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
         );
     }
 
-    let mut pending_menu: Option<(u64, Vec<u64>, RowMenuAction)> = None;
+    let mut pending_menu: Option<(u64, RowMenuAction)> = None;
     let mut pending_drop: Option<(u64, u64, bool)> = None;
 
     egui::ScrollArea::vertical()
@@ -190,7 +189,6 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
 
                         for (idx, task) in tops.iter().enumerate() {
                             let subs = app.subtasks(task.id);
-                            let sub_ids: Vec<u64> = subs.iter().map(|s| s.id).collect();
                             let secs = app.combined_secs_on_day(task.id, day, now);
                             let avg = app.combined_avg_per_day(task.id, now);
                             let live = active_id.filter(|id| *id == task.id).map(|_| {
@@ -232,7 +230,6 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                                     color: p.task_color(task.id),
                                     stat: &stat,
                                     live,
-                                    siblings_pos: idx,
                                     siblings_len: n,
                                     sub_count: subs.len(),
                                     is_dragged: dragged.is_some_and(|d| d.id == task.id),
@@ -240,11 +237,11 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                                 },
                             );
                             if let Some(a) = action {
-                                pending_menu = Some((task.id, top_ids.clone(), a));
+                                pending_menu = Some((task.id, a));
                             }
 
                             let mut sub_blocks = Vec::with_capacity(subs.len());
-                            for (s_idx, sub) in subs.iter().enumerate() {
+                            for sub in &subs {
                                 let secs = app.task_secs_on_day(sub.id, day, now);
                                 let live = active_id.filter(|id| *id == sub.id).map(|_| {
                                     if paused {
@@ -275,7 +272,6 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                                         color: p.task_color(sub.id),
                                         stat: &stat,
                                         live,
-                                        siblings_pos: s_idx,
                                         siblings_len: subs.len(),
                                         sub_count: 0,
                                         is_dragged: dragged.is_some_and(|d| d.id == sub.id),
@@ -283,7 +279,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                                     },
                                 );
                                 if let Some(a) = sub_action {
-                                    pending_menu = Some((sub.id, sub_ids.clone(), a));
+                                    pending_menu = Some((sub.id, a));
                                 }
                                 sub_blocks.push(DropBlock {
                                     id: sub.id,
@@ -366,11 +362,8 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
     if let Some((drag_id, target_id, after)) = pending_drop {
         app.reorder_task(drag_id, target_id, after);
     }
-    if let Some((id, siblings, action)) = pending_menu {
+    if let Some((id, action)) = pending_menu {
         match action {
-            RowMenuAction::Move(pos) => {
-                app.move_task_in_list(id, &siblings, pos);
-            }
             RowMenuAction::SortSubtasksAsc => {
                 app.sort_subtasks_by_name(id);
             }
@@ -438,7 +431,7 @@ fn archived_section(
     archived_projects: &[Task],
     archived_subs: &[(u64, String, String)],
     modal_open: bool,
-    pending: &mut Option<(u64, Vec<u64>, RowMenuAction)>,
+    pending: &mut Option<(u64, RowMenuAction)>,
 ) {
     let total = archived_projects.len() + archived_subs.len();
     ui.horizontal(|ui| {
@@ -527,7 +520,7 @@ fn archived_row(
     is_sub: bool,
     color: egui::Color32,
     modal_open: bool,
-    pending: &mut Option<(u64, Vec<u64>, RowMenuAction)>,
+    pending: &mut Option<(u64, RowMenuAction)>,
 ) {
     let scale = p.text_scale;
     let row_h = (28.0 * scale).clamp(26.0, 34.0);
@@ -563,7 +556,7 @@ fn archived_row(
         color,
     );
     if let Some(action) = archived_row_menu(ui, p, rect, id, is_sub, modal_open) {
-        *pending = Some((id, Vec::new(), action));
+        *pending = Some((id, action));
     }
 }
 
@@ -728,7 +721,6 @@ struct RowInfo<'a> {
     color: egui::Color32,
     stat: &'a str,
     live: Option<LiveState>,
-    siblings_pos: usize,
     siblings_len: usize,
     sub_count: usize,
     is_dragged: bool,
@@ -932,7 +924,6 @@ fn row(
             archived: false,
             sub_count: info.sub_count,
         },
-        info.siblings_pos,
         info.siblings_len,
         !info.is_sub && info.sub_count >= 2,
         info.modal_open,

@@ -23,14 +23,6 @@ pub enum Tab {
     Stats,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MovePos {
-    Top,
-    Up,
-    Down,
-    Bottom,
-}
-
 use crate::ui_kit::{
     self, CONTENT_MARGIN_X, CONTROL_HEIGHT, Kind, button, chip_step_button, danger_confirm_button,
     icon_action, nav_button, primary_button, soft_button,
@@ -1744,24 +1736,6 @@ impl TrackerApp {
         true
     }
 
-    /// Move `id` to Top / Up / Down / Bottom relative to `siblings`.
-    pub fn move_task_in_list(&mut self, id: u64, siblings: &[u64], pos: MovePos) -> bool {
-        let Some(idx) = siblings.iter().position(|&x| x == id) else {
-            return false;
-        };
-        match pos {
-            MovePos::Top => idx > 0 && self.reorder_task(id, siblings[0], false),
-            MovePos::Up => idx > 0 && self.reorder_task(id, siblings[idx - 1], false),
-            MovePos::Down => {
-                idx + 1 < siblings.len() && self.reorder_task(id, siblings[idx + 1], true)
-            }
-            MovePos::Bottom => {
-                idx + 1 < siblings.len()
-                    && self.reorder_task(id, siblings[siblings.len() - 1], true)
-            }
-        }
-    }
-
     /// Sort all subtasks belonging to `parent_id` by name (A → Z) in place.
     pub fn sort_subtasks_by_name(&mut self, parent_id: u64) {
         let slots: Vec<usize> = self
@@ -3324,20 +3298,6 @@ mod tests {
         assert!(app.reorder_task(b, c, false));
         assert_eq!(names(&app), vec!["Bravo", "Charlie", "Alpha"]);
 
-        // Move Bravo to bottom, Alpha up, Charlie to top via MovePos.
-        let ids: Vec<u64> = app.active_projects().into_iter().map(|t| t.id).collect();
-        assert!(app.move_task_in_list(b, &ids, MovePos::Bottom));
-        assert_eq!(names(&app), vec!["Charlie", "Alpha", "Bravo"]);
-        let ids: Vec<u64> = app.active_projects().into_iter().map(|t| t.id).collect();
-        assert!(app.move_task_in_list(a, &ids, MovePos::Top));
-        assert_eq!(names(&app), vec!["Alpha", "Charlie", "Bravo"]);
-        let ids: Vec<u64> = app.active_projects().into_iter().map(|t| t.id).collect();
-        assert!(app.move_task_in_list(b, &ids, MovePos::Up));
-        assert_eq!(names(&app), vec!["Alpha", "Bravo", "Charlie"]);
-        let ids: Vec<u64> = app.active_projects().into_iter().map(|t| t.id).collect();
-        assert!(app.move_task_in_list(b, &ids, MovePos::Down));
-        assert_eq!(names(&app), vec!["Alpha", "Charlie", "Bravo"]);
-
         // Cannot reorder across different parents (subtask onto top-level project).
         assert!(!app.reorder_task(sb, c, false));
 
@@ -3362,7 +3322,7 @@ mod tests {
                 .into_iter()
                 .map(|t| t.name)
                 .collect::<Vec<_>>(),
-            vec!["Alpha", "Charlie", "Bravo"]
+            vec!["Bravo", "Charlie", "Alpha"]
         );
         let alpha_id = reloaded_app
             .db

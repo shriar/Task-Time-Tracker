@@ -8,10 +8,11 @@ small platform differences.
 
 ## Features
 - Projects + subtasks on **Track** — add a project with the minimal **+**
-  button, **rename**, **drag-and-drop reorder** (move to top, bottom, or
-  anywhere), **complete**, **archive**, or delete. **Right-click any project
-  or subtask** for the menu with arrange, rename, archive/complete, and delete
-  options (delete asks first and lists the affected subtasks and logged time).
+  button, **rename**, **drag-and-drop reorder** by the grip, **complete**,
+  **archive**, or delete. **Right-click any project or subtask** for rename,
+  archive/complete, and delete options (plus sort subtasks on a project with
+  several subtasks). Delete asks first and lists the affected subtasks and
+  logged time.
   Archived projects and completed subtasks move to a collapsible **Archived**
   dropdown below the active projects; ongoing projects never appear there.
   Archived items keep their Log & Stats history and can be restored from the
@@ -41,7 +42,7 @@ small platform differences.
   (names never get squeezed out by stats or action buttons)
 - Keyboard shortcuts: `1`–`3` tabs, `Ctrl+Q` quit (asks first while a timer
   runs), `Ctrl+H` hide, `?`/`F1` shortcut help, `Esc` close help; right-click
-  a Track row for project options
+  a Track row for rename, archive/complete, and delete
 - Closing the window hides it (and a running timer keeps counting); quit with
   `Ctrl+Q` or `task-time-tracker quit`
 - Quitting or a crash stops a running timer on exit or next start

@@ -3,7 +3,6 @@ use eframe::egui::{
     SetOpenCommand, Stroke, Ui,
 };
 
-use crate::app::MovePos;
 use crate::theme::Palette;
 
 /// Shared horizontal inset for the top bar, page content and footer.
@@ -443,7 +442,6 @@ pub struct DropBlock {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowMenuAction {
-    Move(MovePos),
     SortSubtasksAsc,
     Rename,
     Archive,
@@ -716,7 +714,6 @@ pub fn row_drag_and_arrange(
     drag_rect: Rect,
     grip_rect: Rect,
     payload: DragTask,
-    siblings_pos: usize,
     siblings_len: usize,
     can_sort_subs: bool,
     modal_open: bool,
@@ -768,36 +765,10 @@ pub fn row_drag_and_arrange(
             .frame(menu_frame(p))
             .show(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                let mut has_arrange = false;
-                if siblings_len > 1 {
-                    has_arrange = true;
-                    let can_up = siblings_pos > 0;
-                    let can_down = siblings_pos + 1 < siblings_len;
-                    if menu_item(ui, p, "▲  Move to top", can_up) {
-                        action = Some(RowMenuAction::Move(MovePos::Top));
-                    }
-                    if menu_item(ui, p, "↑  Move up", can_up) {
-                        action = Some(RowMenuAction::Move(MovePos::Up));
-                    }
-                    if menu_item(ui, p, "↓  Move down", can_down) {
-                        action = Some(RowMenuAction::Move(MovePos::Down));
-                    }
-                    if menu_item(ui, p, "▼  Move to bottom", can_down) {
-                        action = Some(RowMenuAction::Move(MovePos::Bottom));
-                    }
-                }
                 if can_sort_subs {
-                    if has_arrange {
-                        ui.add_space(2.0);
-                        divider(ui, p);
-                        ui.add_space(2.0);
-                    }
-                    has_arrange = true;
                     if menu_item(ui, p, "Sort subtasks (A → Z)", true) {
                         action = Some(RowMenuAction::SortSubtasksAsc);
                     }
-                }
-                if has_arrange {
                     ui.add_space(2.0);
                     divider(ui, p);
                     ui.add_space(2.0);

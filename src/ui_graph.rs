@@ -59,12 +59,16 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
     };
     let range_start = days.first().map(|(d, _)| *d).unwrap_or_else(today);
     let range_end = days.last().map(|(d, _)| *d).unwrap_or_else(today);
-    let range_label = format!(
-        "Last {} days · {} – {}",
-        n,
-        range_start.format("%b %d"),
-        range_end.format("%b %d")
-    );
+    let range_label = if n == 1 {
+        format!("Today · {}", range_end.format("%b %d"))
+    } else {
+        format!(
+            "Last {} days · {} – {}",
+            n,
+            range_start.format("%b %d"),
+            range_end.format("%b %d")
+        )
+    };
 
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -103,6 +107,11 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                                     .clicked()
                                 {
                                     app.graph_days = 7;
+                                }
+                                if segment_button(ui, &p, "1 day", app.graph_days == 1, 44.0)
+                                    .clicked()
+                                {
+                                    app.graph_days = 1;
                                 }
                             });
                         });
@@ -151,9 +160,20 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
 
             if total == 0 {
                 // One quiet empty state beats a stack of zeroed cards.
-                let has_older = !app.db.entries.is_empty() && app.graph_days == 7;
+                let wider_range: Option<i64> = if app.graph_days == 1 {
+                    Some(7)
+                } else if app.graph_days == 7 {
+                    Some(30)
+                } else {
+                    None
+                };
+                let has_older = !app.db.entries.is_empty() && wider_range.is_some();
                 let action = if has_older {
-                    "Show 30 days"
+                    if wider_range == Some(7) {
+                        "Show 7 days"
+                    } else {
+                        "Show 30 days"
+                    }
                 } else {
                     "Go to Track"
                 };
@@ -165,8 +185,8 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                     "Start a timer on Track or add an entry in Log.",
                     Some(action),
                 ) {
-                    if has_older {
-                        app.graph_days = 30;
+                    if has_older && let Some(days) = wider_range {
+                        app.graph_days = days;
                     } else {
                         app.tab = Tab::Track;
                     }
@@ -245,11 +265,12 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Time by project").strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("last {} days", n))
-                                    .size(p.small())
-                                    .color(p.dim),
-                            );
+                            let note = if n == 1 {
+                                "today".to_owned()
+                            } else {
+                                format!("last {} days", n)
+                            };
+                            ui.label(RichText::new(note).size(p.small()).color(p.dim));
                         });
                     });
                     ui.add_space(8.0);
@@ -716,8 +737,10 @@ fn activity_chart(ui: &mut Ui, p: &Palette, days: &[(NaiveDate, i64)], max_raw: 
                         fill,
                     );
                     if n <= 10 || i == best_i || i == n - 1 || hovered {
-                        // Right-align the final value so it never clips at the card edge.
-                        let (pos, align) = if i == n - 1 {
+                        // Right-align the final value so it never clips at the
+                        // card edge, except for a single-day chart where the
+                        // bar itself is centered.
+                        let (pos, align) = if i == n - 1 && n > 1 {
                             (
                                 egui::pos2(rect.right() - 2.0, bar.top() - 4.0),
                                 Align2::RIGHT_BOTTOM,
@@ -740,7 +763,7 @@ fn activity_chart(ui: &mut Ui, p: &Palette, days: &[(NaiveDate, i64)], max_raw: 
                 // Anchor every-5th labels to the final day so the last two
                 // labels don't collide in narrow 30-day charts.
                 if n <= 10 || (n - 1 - i).is_multiple_of(5) {
-                    let (pos, align) = if i == n - 1 {
+                    let (pos, align) = if i == n - 1 && n > 1 {
                         (
                             egui::pos2(rect.right() - 2.0, rect.bottom() - 2.0),
                             Align2::RIGHT_BOTTOM,

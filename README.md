@@ -34,8 +34,9 @@ small platform differences.
   vanishes by itself; nothing stops — the project simply keeps being tracked
   as a normal elapsed timer. From the CLI: `task-time-tracker pomodoro <id> [minutes]`.
 - Live elapsed counter, per-project today + average, progress bars
-- **Track / Log / Stats** tabs, 7-day / 30-day charts, plus a
-  time-by-project pie chart and project averages on Stats
+- **Track / Log / Stats** tabs, 1-day / 7-day / 30-day charts (Today /
+  Last 7 days / Last 30 days), plus a time-by-project pie chart and project
+  averages on Stats
 - **Choose projects shown in Stats**: the **Projects** button on Stats opens
   a filter panel listing every project; click a project to hide or show it.
   Hidden projects are excluded from the Stats totals, average, best day,

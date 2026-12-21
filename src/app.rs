@@ -76,6 +76,10 @@ pub struct TrackerApp {
     pub adding_project: bool,
     /// Collapsible archived projects section on Track.
     pub archived_open: bool,
+    /// Top-level project ids excluded from the Stats tab.
+    pub stats_hidden: BTreeSet<u64>,
+    /// Whether the Stats project filter panel is expanded.
+    pub stats_filter_open: bool,
     /// One-shot focus requests for inline editor fields.
     pub focus_project: bool,
     pub focus_rename: bool,
@@ -128,6 +132,7 @@ impl TrackerApp {
         theme::apply(&cc.egui_ctx, &palette);
 
         let data_path = data_path();
+        let stats_hidden = crate::store::load_stats_hidden(&stats_hidden_path(&data_path));
         let mut db = Db::load(&data_path);
         // If the app was killed while a timer ran (or was paused), stop it
         // now so it can't silently linger or inflate. Normal quit already
@@ -167,6 +172,8 @@ impl TrackerApp {
             task_delete: None,
             adding_project: false,
             archived_open: false,
+            stats_hidden,
+            stats_filter_open: false,
             focus_project: false,
             focus_rename: false,
             focus_sub: false,
@@ -1889,10 +1896,63 @@ impl TrackerApp {
             .count()
     }
 
-    /// Consecutive days with tracked time (today, or yesterday if today is empty).
-    pub fn streak(&self, now: i64) -> u32 {
+    /// Whether `project_id`'s top-level project is included in Stats.
+    pub fn project_stats_visible(&self, project_id: u64) -> bool {
+        !self.stats_hidden.contains(&project_id)
+    }
+
+    /// Show or hide a project's stats (and its subtasks' entries) and save the
+    /// choice beside the data file.
+    pub fn set_project_stats_visible(&mut self, project_id: u64, visible: bool) {
+        let changed = if visible {
+            self.stats_hidden.remove(&project_id)
+        } else {
+            self.stats_hidden.insert(project_id)
+        };
+        if changed {
+            crate::store::save_stats_hidden(
+                &stats_hidden_path(&self.data_path),
+                &self.stats_hidden,
+            );
+        }
+    }
+
+    /// Clear the Stats project filter so every project is shown again.
+    pub fn show_all_stats_projects(&mut self) {
+        if !self.stats_hidden.is_empty() {
+            self.stats_hidden.clear();
+            crate::store::save_stats_hidden(
+                &stats_hidden_path(&self.data_path),
+                &self.stats_hidden,
+            );
+        }
+    }
+
+    fn stats_entry_visible(&self, task_id: u64) -> bool {
+        let root = self
+            .db
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .map(|t| t.parent_id.unwrap_or(t.id))
+            .unwrap_or(task_id);
+        self.project_stats_visible(root)
+    }
+
+    /// Day total limited to projects currently shown on Stats.
+    pub fn stats_day_total(&self, day: NaiveDate, now: i64) -> i64 {
+        self.db
+            .entries
+            .iter()
+            .filter(|e| day_of(e.start) == day && self.stats_entry_visible(e.task_id))
+            .map(|e| e.duration_secs(now))
+            .sum()
+    }
+
+    /// Consecutive tracked days counting only projects shown on Stats.
+    pub fn stats_streak(&self, now: i64) -> u32 {
         let mut day = today();
-        if self.day_total(day, now) == 0 {
+        if self.stats_day_total(day, now) == 0 {
             match day.pred_opt() {
                 Some(d) => day = d,
                 None => return 0,
@@ -1900,7 +1960,7 @@ impl TrackerApp {
         }
         let mut n = 0;
         loop {
-            if self.day_total(day, now) == 0 {
+            if self.stats_day_total(day, now) == 0 {
                 break;
             }
             n += 1;
@@ -2580,6 +2640,8 @@ mod tests {
             task_delete: None,
             adding_project: false,
             archived_open: false,
+            stats_hidden: BTreeSet::new(),
+            stats_filter_open: false,
             focus_project: false,
             focus_rename: false,
             focus_sub: false,
@@ -2653,6 +2715,59 @@ mod tests {
         assert!(app.adding_project);
         assert!(app.focus_project);
         assert!(app.new_project.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stats_filter_excludes_projects_and_persists() {
+        let (mut app, dir) = test_app("stats-filter");
+        app.add_task("Alpha", None);
+        app.add_task("Beta", None);
+        let a = app.db.tasks[0].id;
+        let b = app.db.tasks[1].id;
+        app.add_task("Sub", Some(a));
+        let s = app.db.tasks[2].id;
+        let day = today();
+        let noon = Local
+            .from_local_datetime(&day.and_hms_opt(12, 0, 0).unwrap())
+            .single()
+            .unwrap()
+            .timestamp();
+        for (task_id, start, secs) in [(a, noon, 1000), (s, noon + 10, 500), (b, noon + 20, 2000)] {
+            let id = app.db.alloc_id();
+            app.db.entries.push(TimeEntry {
+                id,
+                task_id,
+                start,
+                end: Some(start + secs),
+                paused_at: None,
+                paused_secs: 0,
+            });
+        }
+        let now = noon + 10_000;
+        assert_eq!(app.stats_day_total(day, now), 3500);
+        assert!(app.project_stats_visible(a));
+        assert!(app.project_stats_visible(b));
+
+        app.set_project_stats_visible(a, false);
+        assert!(!app.project_stats_visible(a));
+        assert_eq!(app.stats_day_total(day, now), 2000);
+        let file = crate::store::stats_hidden_path(&app.data_path);
+        assert_eq!(
+            crate::store::load_stats_hidden(&file)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec![a]
+        );
+
+        app.set_project_stats_visible(b, false);
+        assert_eq!(app.stats_day_total(day, now), 0);
+        assert_eq!(app.stats_streak(now), 0);
+        app.set_project_stats_visible(a, true);
+        assert_eq!(app.stats_day_total(day, now), 1500);
+        app.show_all_stats_projects();
+        assert_eq!(app.stats_day_total(day, now), 3500);
+        assert!(crate::store::load_stats_hidden(&file).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3257,7 +3372,7 @@ mod tests {
         assert_eq!(app.day_total(day1, now), 7200);
         assert_eq!(app.sessions_on_day(pid, day), 1);
         assert_eq!(app.combined_avg_per_day(pid, now), 6300);
-        assert_eq!(app.streak(now), 2);
+        assert_eq!(app.stats_streak(now), 2);
 
         // Running entries count live time.
         let start = t0 + 100;

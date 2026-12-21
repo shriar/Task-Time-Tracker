@@ -4,17 +4,30 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Margin, RichText
 use crate::app::{Tab, TrackerApp};
 use crate::model::{format_hm, now_ts, today};
 use crate::theme::Palette;
-use crate::ui_kit::{card, color_bar, empty_state, fill_width, muted_tag, segment_button};
+use crate::ui_kit::{
+    CONTROL_HEIGHT, Kind, button, card, color_bar, empty_state, fill_width, ghost_button,
+    muted_tag, segment_button, soft_button, styled_button,
+};
 
 /// Stats tab: metric tiles, a rounded activity chart, and project averages.
 pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
     let p = app.palette.clone();
     let now = now_ts();
     let n = app.graph_days.max(1) as u64;
+    let all_projects = app.all_projects();
+    if all_projects.is_empty() {
+        app.stats_filter_open = false;
+    }
+    let hidden_live = all_projects
+        .iter()
+        .filter(|t| !app.project_stats_visible(t.id))
+        .count();
+    let visible_count = all_projects.len() - hidden_live;
+    let all_hidden = !all_projects.is_empty() && visible_count == 0;
     let days: Vec<(NaiveDate, i64)> = (0..n)
         .map(|i| {
             let d = today().checked_sub_days(Days::new(i)).unwrap_or_else(today);
-            (d, app.day_total(d, now))
+            (d, app.stats_day_total(d, now))
         })
         .rev()
         .collect();
@@ -33,7 +46,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
         .unwrap_or_else(|| (today(), 0));
     let best_secs = best.1;
     let max_raw = days.iter().map(|(_, s)| *s).max().unwrap_or(0);
-    let streak = app.streak(now);
+    let streak = app.stats_streak(now);
     let streak_value = if streak == 1 {
         "1 day".to_owned()
     } else {
@@ -67,6 +80,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.heading("Stats");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     egui::Frame::new()
                         .fill(p.field)
                         .stroke(Stroke::new(1.0, p.border()))
@@ -92,10 +106,48 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                                 }
                             });
                         });
+                    if !all_projects.is_empty() {
+                        let label = if hidden_live == 0 {
+                            "Projects".to_owned()
+                        } else {
+                            format!("Projects ({visible_count}/{})", all_projects.len())
+                        };
+                        let resp = if app.stats_filter_open || hidden_live > 0 {
+                            soft_button(ui, &p, &label, 0.0, CONTROL_HEIGHT)
+                        } else {
+                            button(ui, &p, &label, 0.0)
+                        };
+                        if resp
+                            .on_hover_text("Choose which projects are shown in Stats")
+                            .clicked()
+                        {
+                            app.stats_filter_open = !app.stats_filter_open;
+                        }
+                    }
                 });
             });
             ui.label(RichText::new(range_label).size(p.small()).color(p.dim));
-            ui.add_space(12.0);
+            if app.stats_filter_open && !all_projects.is_empty() {
+                ui.add_space(10.0);
+                stats_filter_panel(app, ui, &p, &all_projects, hidden_live);
+                ui.add_space(10.0);
+            } else {
+                ui.add_space(12.0);
+            }
+
+            if all_hidden {
+                if empty_state(
+                    ui,
+                    &p,
+                    "○",
+                    "All projects are hidden",
+                    "Turn a project back on to see its Stats.",
+                    Some("Show all projects"),
+                ) {
+                    app.show_all_stats_projects();
+                }
+                return;
+            }
 
             if total == 0 {
                 // One quiet empty state beats a stack of zeroed cards.
@@ -169,12 +221,12 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                 });
             ui.add_space(12.0);
 
-            let mut shares: Vec<(crate::model::Task, i64)> = app
-                .all_projects()
-                .into_iter()
+            let mut shares: Vec<(crate::model::Task, i64)> = all_projects
+                .iter()
+                .filter(|task| app.project_stats_visible(task.id))
                 .filter_map(|task| {
                     let secs = app.combined_range_secs(task.id, range_start, range_end, now);
-                    (secs > 0).then_some((task, secs))
+                    (secs > 0).then(|| (task.clone(), secs))
                 })
                 .collect();
             shares.sort_by(|a, b| {
@@ -213,12 +265,12 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
             });
             ui.add_space(6.0);
 
-            let averages: Vec<(crate::model::Task, i64)> = app
-                .all_projects()
-                .into_iter()
+            let averages: Vec<(crate::model::Task, i64)> = all_projects
+                .iter()
+                .filter(|task| app.project_stats_visible(task.id))
                 .filter_map(|task| {
                     let avg = app.combined_avg_per_day(task.id, now);
-                    (avg > 0).then_some((task, avg))
+                    (avg > 0).then(|| (task.clone(), avg))
                 })
                 .collect();
             if averages.is_empty() {
@@ -273,6 +325,68 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                         }
                     });
             }
+        });
+}
+
+fn stats_filter_panel(
+    app: &mut TrackerApp,
+    ui: &mut Ui,
+    p: &Palette,
+    all_projects: &[crate::model::Task],
+    hidden_live: usize,
+) {
+    card(p)
+        .inner_margin(Margin {
+            left: 12,
+            right: 12,
+            top: 10,
+            bottom: 10,
+        })
+        .show(ui, |ui| {
+            fill_width(ui);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Projects shown in Stats").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if hidden_live > 0
+                        && ghost_button(ui, p, "Show all", 0.0, 24.0)
+                            .on_hover_text("Show every project in Stats")
+                            .clicked()
+                    {
+                        app.show_all_stats_projects();
+                    }
+                });
+            });
+            ui.add_space(3.0);
+            ui.label(
+                RichText::new("Click a project to include or hide its time in Stats.")
+                    .size(p.small())
+                    .color(p.dim),
+            );
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                for task in all_projects {
+                    let visible = app.project_stats_visible(task.id);
+                    let mut label = format!("{}  {}", if visible { "✓" } else { "○" }, task.name);
+                    if task.archived {
+                        label.push_str(" · archived");
+                    }
+                    let kind = if visible {
+                        Kind::SoftAccent
+                    } else {
+                        Kind::Secondary
+                    };
+                    let resp = styled_button(ui, p, &label, 0.0, 28.0, egui::vec2(10.0, 2.0), kind)
+                        .on_hover_text(if visible {
+                            "Hide from Stats"
+                        } else {
+                            "Show in Stats"
+                        });
+                    if resp.clicked() {
+                        app.set_project_stats_visible(task.id, !visible);
+                    }
+                }
+            });
         });
 }
 

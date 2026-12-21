@@ -36,6 +36,11 @@ small platform differences.
 - Live elapsed counter, per-project today + average, progress bars
 - **Track / Log / Stats** tabs, 7-day / 30-day charts, plus a
   time-by-project pie chart and project averages on Stats
+- **Choose projects shown in Stats**: the **Projects** button on Stats opens
+  a filter panel listing every project; click a project to hide or show it.
+  Hidden projects are excluded from the Stats totals, average, best day,
+  streak, daily chart, pie, and project averages. **Show all** resets the
+  filter, and the choice is remembered across restarts.
 - **Log tab**: browse any day, see the per-project breakdown, and **add,
   edit, or remove individual time entries** (project/subtask, start, end)
 - **Responsive layout**: rows stay readable down to the minimum window size
@@ -112,6 +117,7 @@ task-time-tracker --help
 
 ### Data
 - `~/.local/share/task-time-tracker/tasks_data.json` (`$XDG_DATA_HOME` honored)
+- `stats_hidden.json` beside it remembers which projects are hidden from Stats
 - Atomic writes (temp file + fsync + rename)
 - Runtime state for the bar widget lives in
   `$XDG_RUNTIME_DIR/task-time-tracker/state.json`

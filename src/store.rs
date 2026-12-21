@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -158,6 +159,35 @@ pub fn save_window_size(width: u32, height: u32) {
     let _ = crate::state::write_atomic(&window_size_path(), &text);
 }
 
+/// Project ids hidden from the Stats tab, stored beside the data file so the
+/// choice survives restarts and follows custom data locations.
+pub fn stats_hidden_path(data_path: &Path) -> PathBuf {
+    data_path.with_file_name("stats_hidden.json")
+}
+
+pub fn load_stats_hidden(path: &Path) -> BTreeSet<u64> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Vec<u64>>(&text).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+pub fn save_stats_hidden(path: &Path, hidden: &BTreeSet<u64>) {
+    let ids: Vec<u64> = hidden.iter().copied().collect();
+    let Ok(text) = serde_json::to_string(&ids) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    if fs::write(&tmp, text.as_bytes()).is_err() || fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +207,22 @@ mod tests {
         );
         assert_eq!(window_size_from_json(r#"{"width":"520"}"#), None);
         assert_eq!(window_size_from_json("not json"), None);
+    }
+
+    #[test]
+    fn stats_hidden_round_trips_and_ignores_garbage() {
+        let dir = std::env::temp_dir().join(format!("ttt-stats-hidden-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = stats_hidden_path(&dir.join("tasks_data.json"));
+        assert_eq!(path, dir.join("stats_hidden.json"));
+        let mut hidden = BTreeSet::new();
+        hidden.insert(3);
+        hidden.insert(9);
+        save_stats_hidden(&path, &hidden);
+        assert_eq!(load_stats_hidden(&path), hidden);
+        fs::write(&path, "not json").unwrap();
+        assert!(load_stats_hidden(&path).is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -78,23 +78,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
         });
     });
 
-    if !tops.is_empty() {
-        let subs: usize = tops.iter().map(|t| app.subtasks(t.id).len()).sum();
-        let mut bits = vec![format!(
-            "{} active project{}",
-            tops.len(),
-            if tops.len() == 1 { "" } else { "s" }
-        )];
-        if subs > 0 {
-            bits.push(format!(
-                "{} subtask{}",
-                subs,
-                if subs == 1 { "" } else { "s" }
-            ));
-        }
-        ui.label(RichText::new(bits.join(" · ")).size(p.small()).color(p.dim));
-        ui.add_space(10.0);
-    } else {
+    if tops.is_empty() {
         ui.add_space(12.0);
         if crate::ui_kit::empty_state(
             ui,
@@ -108,6 +92,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
         }
         return;
     }
+    ui.add_space(10.0);
 
     let max_today = tops
         .iter()

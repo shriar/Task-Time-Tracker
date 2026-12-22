@@ -4,10 +4,10 @@ Minimal desktop time tracker in Rust (`eframe`/`egui`) that follows the
 desktop theme. One codebase builds for **Omarchy/Linux** and **Windows** with
 small platform differences.
 
-![Track tab on Omarchy](screenshot/track.png)
+![Projects tab on Omarchy](screenshot/track.png)
 
 ## Features
-- Projects + subtasks on **Track** — add a project with the minimal **+**
+- Projects + subtasks on the **Projects** tab — add a project with the minimal **+**
   button, **rename**, **drag-and-drop reorder** by the grip, **complete**,
   **archive**, or delete. **Right-click any project or subtask** for rename,
   archive/complete, and delete options (plus sort subtasks on a project with
@@ -34,7 +34,7 @@ small platform differences.
   vanishes by itself; nothing stops — the project simply keeps being tracked
   as a normal elapsed timer. From the CLI: `task-time-tracker pomodoro <id> [minutes]`.
 - Live elapsed counter, per-project today + average, progress bars
-- **Track / Log / Stats** tabs, 1-day / 7-day / 30-day charts (Today /
+- **Projects / Log / Stats** tabs, 1-day / 7-day / 30-day charts (Today /
   Last 7 days / Last 30 days), plus a time-by-project pie chart and project
   averages on Stats
 - **Choose projects shown in Stats**: the **Projects** button on Stats opens
@@ -48,7 +48,7 @@ small platform differences.
   (names never get squeezed out by stats or action buttons)
 - Keyboard shortcuts: `1`–`3` tabs, `Ctrl+Q` quit (asks first while a timer
   runs), `Ctrl+H` hide, `?`/`F1` shortcut help, `Esc` close help; right-click
-  a Track row for rename, archive/complete, and delete
+  a Projects row for rename, archive/complete, and delete
 - Closing the window hides it (and a running timer keeps counting); quit with
   `Ctrl+Q` or `task-time-tracker quit`
 - Quitting or a crash stops a running timer on exit or next start
@@ -126,7 +126,7 @@ task-time-tracker --help
 
 ## Windows
 The Windows build keeps the original behavior:
-- **Floating always-on-top mini timer** (Show/Hide from the Track tab) with
+- **Floating always-on-top mini timer** (Show/Hide from the Projects tab) with
   **Pause / Resume** and **Stop**
 - **System tray icon** — beige when idle, **red** while a timer runs
   (tooltip shows the running task); left-click toggles the window,

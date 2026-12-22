@@ -137,7 +137,7 @@ Usage:
   task-time-tracker --help
 
 Shortcuts in the window:
-  1-3                            Track / Log / Stats
+  1-3                            Projects / Log / Stats
   Ctrl+Q                         Quit (asks first while a timer runs)
   Ctrl+H                         Hide the window; a running timer keeps counting
   ? or F1                        Keyboard shortcuts

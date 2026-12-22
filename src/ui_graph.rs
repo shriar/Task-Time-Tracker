@@ -175,14 +175,14 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                         "Show 30 days"
                     }
                 } else {
-                    "Go to Track"
+                    "Go to Projects"
                 };
                 if empty_state(
                     ui,
                     &p,
                     "○",
                     "No activity in this range",
-                    "Start a timer on Track or add an entry in Log.",
+                    "Start a timer in Projects or add an entry in Log.",
                     Some(action),
                 ) {
                     if has_older && let Some(days) = wider_range {

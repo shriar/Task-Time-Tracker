@@ -122,7 +122,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
                     &p,
                     "○",
                     "No projects yet",
-                    "Create a project in Track, then log or edit time here.",
+                    "Create a project in Projects, then log or edit time here.",
                     Some("Add a project"),
                 ) {
                     app.open_add_project();
@@ -483,7 +483,7 @@ fn entries_card(app: &mut TrackerApp, ui: &mut Ui, p: &Palette, entries: &[TimeE
                     ui.add_space(2.0);
                     ui.label(
                         RichText::new(
-                            "Use + Add entry to log time manually, or start a timer from Track.",
+                            "Use + Add entry to log time manually, or start a timer from Projects.",
                         )
                         .size(p.small())
                         .color(p.dim),

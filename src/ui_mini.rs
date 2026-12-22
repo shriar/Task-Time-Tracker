@@ -109,7 +109,7 @@ pub fn show(app: &mut TrackerApp, ctx: &egui::Context) {
                         mini_stat(ui, &p, "Today", &format_hm(app.day_total(today(), now)));
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new("Start a timer from Track.")
+                            RichText::new("Start a timer from Projects.")
                                 .size(p.small())
                                 .color(p.faint),
                         );

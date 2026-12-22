@@ -552,96 +552,76 @@ impl TrackerApp {
     fn overlays(&mut self, ctx: &egui::Context) {
         let p = self.palette.clone();
         if self.confirm_quit {
-            modal_scrim(ctx);
-            egui::Area::new(egui::Id::unique("quit-dialog"))
-                .order(egui::Order::Foreground)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
-                    modal_frame(&p).show(ui, |ui| {
-                        ui.set_width(360.0);
+            app_modal(ctx, &p, "quit-dialog", |ui| {
+                ui.set_width(360.0);
+                ui.label(
+                    egui::RichText::new("Quit while timing?")
+                        .size(18.0 * p.text_scale)
+                        .strong(),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(if self.paused_task_id().is_some() {
+                        "A paused timer is still active. Quitting stops it and saves the time so far."
+                    } else {
+                        "A timer is still running. Quitting stops it and saves the time so far."
+                    })
+                    .size(p.small())
+                    .color(p.dim),
+                );
+                ui.add_space(14.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if primary_button(ui, &p, "Stop timer & quit", 0.0).clicked() {
+                        self.quit_now(ctx);
+                    }
+                    if button(ui, &p, "Cancel", 0.0).clicked() {
+                        self.confirm_quit = false;
+                    }
+                });
+            });
+        }
+        if self.show_help {
+            let resp = app_modal(ctx, &p, "help-dialog", |ui| {
+                ui.set_width(420.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Shortcuts")
+                            .size(18.0 * p.text_scale)
+                            .strong(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            egui::RichText::new("Quit while timing?")
-                                .size(18.0 * p.text_scale)
-                                .strong(),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(if self.paused_task_id().is_some() {
-                                "A paused timer is still active. Quitting stops it and saves the time so far."
-                            } else {
-                                "A timer is still running. Quitting stops it and saves the time so far."
-                            })
-                            .size(p.small())
-                            .color(p.dim),
-                        );
-                        ui.add_space(14.0);
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                if primary_button(ui, &p, "Stop timer & quit", 0.0).clicked() {
-                                    self.quit_now(ctx);
-                                }
-                                if button(ui, &p, "Cancel", 0.0).clicked() {
-                                    self.confirm_quit = false;
-                                }
-                            },
+                            egui::RichText::new("Esc to close")
+                                .size(p.small())
+                                .color(p.faint),
                         );
                     });
                 });
-        }
-        if self.show_help {
-            let mut dismiss = false;
-            modal_scrim_clickable(ctx, &mut dismiss);
-            if dismiss {
-                self.show_help = false;
-            } else {
-                egui::Area::new(egui::Id::unique("help-dialog"))
-                    .order(egui::Order::Foreground)
-                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                    .show(ctx, |ui| {
-                        modal_frame(&p).show(ui, |ui| {
-                            ui.set_width(420.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("Shortcuts")
-                                        .size(18.0 * p.text_scale)
-                                        .strong(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            egui::RichText::new("Esc to close")
-                                                .size(p.small())
-                                                .color(p.faint),
-                                        );
-                                    },
-                                );
-                            });
-                            ui.add_space(10.0);
-                            ui_kit::divider(ui, &p);
-                            ui.add_space(10.0);
-                            let rows = [
-                                ("1 – 3", "Switch tab"),
-                                ("Right-click", "Rename, archive or delete"),
-                                ("Ctrl+Q", "Quit (asks if a timer is running)"),
-                                ("Ctrl+H", "Hide window (timer keeps running)"),
-                                ("?", "Toggle this help"),
-                                ("Esc", "Close this dialog"),
-                            ];
-                            egui::Grid::new("shortcut-grid")
-                                .num_columns(2)
-                                .spacing([14.0, 9.0])
-                                .show(ui, |ui| {
-                                    for (keys, action) in rows {
-                                        ui_kit::tag(ui, &p, keys, p.accent, p.soft_accent());
-                                        ui.label(action);
-                                        ui.end_row();
-                                    }
-                                });
-                        });
+                ui.add_space(10.0);
+                ui_kit::divider(ui, &p);
+                ui.add_space(10.0);
+                let rows = [
+                    ("1 – 3", "Switch tab"),
+                    ("Right-click", "Rename, archive or delete"),
+                    ("Ctrl+Q", "Quit (asks if a timer is running)"),
+                    ("Ctrl+H", "Hide window (timer keeps running)"),
+                    ("?", "Toggle this help"),
+                    ("Esc", "Close this dialog"),
+                ];
+                egui::Grid::new("shortcut-grid")
+                    .num_columns(2)
+                    .spacing([14.0, 9.0])
+                    .show(ui, |ui| {
+                        for (keys, action) in rows {
+                            ui_kit::tag(ui, &p, keys, p.accent, p.soft_accent());
+                            ui.label(action);
+                            ui.end_row();
+                        }
                     });
+            });
+            if resp.backdrop_response.clicked() {
+                self.show_help = false;
             }
         }
         if self.log_editor.is_some() {
@@ -667,135 +647,129 @@ impl TrackerApp {
         let task_name = self.task_name(prompt.task_id);
         let mut start = false;
         let mut cancel = false;
-        modal_scrim(ctx);
-        egui::Area::new(egui::Id::unique("pomodoro-prompt-dialog"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                modal_frame(&p).show(ui, |ui| {
-                    ui.set_width(410.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Start pomodoro")
-                                .size(18.0 * p.text_scale)
-                                .strong(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new("Esc to close").size(p.small()).color(p.faint));
-                        });
+        app_modal(ctx, &p, "pomodoro-prompt-dialog", |ui| {
+            ui.set_width(410.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Start pomodoro")
+                        .size(18.0 * p.text_scale)
+                        .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new("Esc to close").size(p.small()).color(p.faint));
+                });
+            });
+            ui.add_space(10.0);
+            ui_kit::divider(ui, &p);
+            ui.add_space(10.0);
+
+            if let Some(err) = &prompt.error {
+                egui::Frame::new()
+                    .fill(p.soft_red())
+                    .stroke(egui::Stroke::new(1.0, p.mix(p.card(), p.red, 0.45)))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin {
+                        left: 10,
+                        right: 10,
+                        top: 6,
+                        bottom: 6,
+                    })
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(err).size(p.small()).color(p.red));
                     });
-                    ui.add_space(10.0);
-                    ui_kit::divider(ui, &p);
-                    ui.add_space(10.0);
+                ui.add_space(8.0);
+            }
 
-                    if let Some(err) = &prompt.error {
-                        egui::Frame::new()
-                            .fill(p.soft_red())
-                            .stroke(egui::Stroke::new(1.0, p.mix(p.card(), p.red, 0.45)))
-                            .corner_radius(egui::CornerRadius::same(8))
-                            .inner_margin(egui::Margin {
-                                left: 10,
-                                right: 10,
-                                top: 6,
-                                bottom: 6,
-                            })
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(err).size(p.small()).color(p.red));
-                            });
-                        ui.add_space(8.0);
+            ui.label(RichText::new("Project").size(p.small()).color(p.dim));
+            ui.add_space(2.0);
+            ui.label(RichText::new(&task_name).strong());
+            ui.add_space(10.0);
+
+            ui.label(
+                RichText::new("Pomodoro length")
+                    .size(p.small())
+                    .color(p.dim),
+            );
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let field = ui.add_sized(
+                    [58.0, CONTROL_HEIGHT],
+                    egui::TextEdit::singleline(&mut prompt.minutes).hint_text("25"),
+                );
+                // Focus the length on open so a custom value can be
+                // typed straight away.
+                if !prompt.armed {
+                    field.request_focus();
+                }
+                if field.changed() {
+                    // Minutes only: keep this a plain number field.
+                    prompt.minutes = prompt
+                        .minutes
+                        .chars()
+                        .filter(|c| c.is_ascii_digit())
+                        .take(3)
+                        .collect();
+                    prompt.error = None;
+                }
+                ui.label(RichText::new("minutes").size(p.small()).color(p.dim));
+                ui.add_space(6.0);
+                for preset in [15u32, 25, 45, 60] {
+                    let label = preset.to_string();
+                    let selected = prompt.minutes.trim() == label;
+                    let clicked = if selected {
+                        soft_button(ui, &p, &label, 0.0, CONTROL_HEIGHT).clicked()
+                    } else {
+                        button(ui, &p, &label, 0.0).clicked()
+                    };
+                    if clicked {
+                        prompt.minutes = label;
+                        prompt.error = None;
                     }
-
-                    ui.label(RichText::new("Project").size(p.small()).color(p.dim));
-                    ui.add_space(2.0);
-                    ui.label(RichText::new(&task_name).strong());
-                    ui.add_space(10.0);
-
+                }
+            });
+            ui.add_space(8.0);
+            let preview = prompt
+                .minutes
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|m| (MIN_MINS..=MAX_MINS).contains(m));
+            match preview {
+                Some(mins) => {
                     ui.label(
-                        RichText::new("Pomodoro length")
+                        RichText::new(format!(
+                            "{} countdown. A notification pops up when it's done; tracking continues.",
+                            format_mmss(i64::from(mins) * 60)
+                        ))
+                        .size(p.small())
+                        .color(p.dim),
+                    );
+                }
+                None => {
+                    ui.label(
+                        RichText::new(format!("Choose {MIN_MINS}–{MAX_MINS} minutes."))
                             .size(p.small())
                             .color(p.dim),
                     );
-                    ui.add_space(3.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let field = ui.add_sized(
-                            [58.0, CONTROL_HEIGHT],
-                            egui::TextEdit::singleline(&mut prompt.minutes).hint_text("25"),
-                        );
-                        // Focus the length on open so a custom value can be
-                        // typed straight away.
-                        if !prompt.armed {
-                            field.request_focus();
-                        }
-                        if field.changed() {
-                            // Minutes only: keep this a plain number field.
-                            prompt.minutes = prompt
-                                .minutes
-                                .chars()
-                                .filter(|c| c.is_ascii_digit())
-                                .take(3)
-                                .collect();
-                            prompt.error = None;
-                        }
-                        ui.label(RichText::new("minutes").size(p.small()).color(p.dim));
-                        ui.add_space(6.0);
-                        for preset in [15u32, 25, 45, 60] {
-                            let label = preset.to_string();
-                            let selected = prompt.minutes.trim() == label;
-                            let clicked = if selected {
-                                soft_button(ui, &p, &label, 0.0, CONTROL_HEIGHT).clicked()
-                            } else {
-                                button(ui, &p, &label, 0.0).clicked()
-                            };
-                            if clicked {
-                                prompt.minutes = label;
-                                prompt.error = None;
-                            }
-                        }
-                    });
-                    ui.add_space(8.0);
-                    let preview = prompt
-                        .minutes
-                        .trim()
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|m| (MIN_MINS..=MAX_MINS).contains(m));
-                    match preview {
-                        Some(mins) => {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} countdown. A notification pops up when it's done; tracking continues.",
-                                    format_mmss(i64::from(mins) * 60)
-                                ))
-                                .size(p.small())
-                                .color(p.dim),
-                            );
-                        }
-                        None => {
-                            ui.label(
-                                RichText::new(format!("Choose {MIN_MINS}–{MAX_MINS} minutes."))
-                                    .size(p.small())
-                                    .color(p.dim),
-                            );
-                        }
-                    }
-                    let enter = prompt.armed && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if enter {
-                        start = true;
-                    }
+                }
+            }
+            let enter = prompt.armed && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if enter {
+                start = true;
+            }
 
-                    ui.add_space(14.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if primary_button(ui, &p, "Start pomodoro", 0.0).clicked() {
-                            start = true;
-                        }
-                        if button(ui, &p, "Cancel", 0.0).clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if primary_button(ui, &p, "Start pomodoro", 0.0).clicked() {
+                    start = true;
+                }
+                if button(ui, &p, "Cancel", 0.0).clicked() {
+                    cancel = true;
+                }
             });
+        });
         if start {
             prompt.armed = true;
             self.pomodoro_prompt = Some(prompt);
@@ -816,220 +790,206 @@ impl TrackerApp {
         let now = now_ts();
         let editing = editor.entry_id.is_some();
         let mut close = false;
-        modal_scrim(ctx);
-        egui::Area::new(egui::Id::unique("entry-editor-dialog"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                modal_frame(&p).show(ui, |ui| {
-                    ui.set_width(430.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(if editing {
-                                "Edit log entry"
-                            } else {
-                                "Add log entry"
-                            })
-                            .size(18.0 * p.text_scale)
-                            .strong(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new("Esc to close").size(p.small()).color(p.faint));
-                        });
-                    });
-                    ui.add_space(10.0);
-                    ui_kit::divider(ui, &p);
-                    ui.add_space(10.0);
+        app_modal(ctx, &p, "entry-editor-dialog", |ui| {
+            ui.set_width(430.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(if editing {
+                        "Edit log entry"
+                    } else {
+                        "Add log entry"
+                    })
+                    .size(18.0 * p.text_scale)
+                    .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new("Esc to close").size(p.small()).color(p.faint));
+                });
+            });
+            ui.add_space(10.0);
+            ui_kit::divider(ui, &p);
+            ui.add_space(10.0);
 
-                    if let Some(err) = &editor.error {
-                        egui::Frame::new()
-                            .fill(p.soft_red())
-                            .stroke(egui::Stroke::new(1.0, p.mix(p.card(), p.red, 0.45)))
-                            .corner_radius(egui::CornerRadius::same(8))
-                            .inner_margin(egui::Margin {
-                                left: 10,
-                                right: 10,
-                                top: 6,
-                                bottom: 6,
-                            })
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(err).size(p.small()).color(p.red));
-                            });
-                        ui.add_space(8.0);
+            if let Some(err) = &editor.error {
+                egui::Frame::new()
+                    .fill(p.soft_red())
+                    .stroke(egui::Stroke::new(1.0, p.mix(p.card(), p.red, 0.45)))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin {
+                        left: 10,
+                        right: 10,
+                        top: 6,
+                        bottom: 6,
+                    })
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(err).size(p.small()).color(p.red));
+                    });
+                ui.add_space(8.0);
+            }
+
+            ui.label(RichText::new("Project").size(p.small()).color(p.dim));
+            ui.add_space(3.0);
+            let selected_task = editor
+                .task_id
+                .and_then(|id| {
+                    tasks
+                        .iter()
+                        .find(|(tid, _)| *tid == id)
+                        .map(|(_, label)| label.clone())
+                })
+                .unwrap_or_else(|| "Choose a project".to_owned());
+            egui::ComboBox::from_id_salt("entry-task-combo")
+                .width(ui.available_width())
+                .selected_text(selected_task)
+                .show_ui(ui, |ui| {
+                    for (id, label) in &tasks {
+                        ui.selectable_value(&mut editor.task_id, Some(*id), label);
                     }
+                });
+            ui.add_space(10.0);
 
-                    ui.label(RichText::new("Project").size(p.small()).color(p.dim));
-                    ui.add_space(3.0);
-                    let selected_task = editor
-                        .task_id
-                        .and_then(|id| {
-                            tasks
-                                .iter()
-                                .find(|(tid, _)| *tid == id)
-                                .map(|(_, label)| label.clone())
-                        })
-                        .unwrap_or_else(|| "Choose a project".to_owned());
-                    egui::ComboBox::from_id_salt("entry-task-combo")
-                        .width(ui.available_width())
-                        .selected_text(selected_task)
-                        .show_ui(ui, |ui| {
-                            for (id, label) in &tasks {
-                                ui.selectable_value(&mut editor.task_id, Some(*id), label);
-                            }
-                        });
-                    ui.add_space(10.0);
+            ui.label(RichText::new("Start").size(p.small()).color(p.dim));
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.add_sized(
+                    [132.0, CONTROL_HEIGHT],
+                    egui::TextEdit::singleline(&mut editor.start_date).hint_text("YYYY-MM-DD"),
+                );
+                ui.add_sized(
+                    [78.0, CONTROL_HEIGHT],
+                    egui::TextEdit::singleline(&mut editor.start_time).hint_text("HH:MM"),
+                );
+            });
+            ui.add_space(10.0);
 
-                    ui.label(RichText::new("Start").size(p.small()).color(p.dim));
-                    ui.add_space(3.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.add_sized(
-                            [132.0, CONTROL_HEIGHT],
-                            egui::TextEdit::singleline(&mut editor.start_date)
-                                .hint_text("YYYY-MM-DD"),
-                        );
-                        ui.add_sized(
-                            [78.0, CONTROL_HEIGHT],
-                            egui::TextEdit::singleline(&mut editor.start_time).hint_text("HH:MM"),
-                        );
-                    });
-                    ui.add_space(10.0);
+            if editor.running {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(RichText::new("End").size(p.small()).color(p.dim));
+                    if editor.paused {
+                        ui_kit::muted_tag(ui, &p, "paused");
+                    } else {
+                        ui_kit::accent_tag(ui, &p, "running");
+                    }
+                });
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new(if editor.paused {
+                        "The timer is paused. Its end is set when you stop it."
+                    } else {
+                        "The timer is still running. Its end is set when you stop it."
+                    })
+                    .size(p.small())
+                    .color(p.dim),
+                );
+            } else {
+                ui.label(RichText::new("End").size(p.small()).color(p.dim));
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add_sized(
+                        [132.0, CONTROL_HEIGHT],
+                        egui::TextEdit::singleline(&mut editor.end_date).hint_text("YYYY-MM-DD"),
+                    );
+                    ui.add_sized(
+                        [78.0, CONTROL_HEIGHT],
+                        egui::TextEdit::singleline(&mut editor.end_time).hint_text("HH:MM"),
+                    );
+                });
+            }
 
-                    if editor.running {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.label(RichText::new("End").size(p.small()).color(p.dim));
-                            if editor.paused {
-                                ui_kit::muted_tag(ui, &p, "paused");
-                            } else {
-                                ui_kit::accent_tag(ui, &p, "running");
-                            }
-                        });
-                        ui.add_space(3.0);
-                        ui.label(
-                            RichText::new(if editor.paused {
-                                "The timer is paused. Its end is set when you stop it."
-                            } else {
-                                "The timer is still running. Its end is set when you stop it."
-                            })
+            // Live duration preview once both timestamps parse.
+            let active_ref = if editor.paused {
+                editor
+                    .entry_id
+                    .and_then(|id| {
+                        self.db
+                            .entries
+                            .iter()
+                            .find(|e| e.id == id)
+                            .and_then(|e| e.paused_at)
+                    })
+                    .unwrap_or(now)
+            } else {
+                now
+            };
+            if let Some(start) = parse_local_datetime(&editor.start_date, &editor.start_time) {
+                let end = if editor.running {
+                    Some(active_ref)
+                } else {
+                    parse_local_datetime(&editor.end_date, &editor.end_time)
+                };
+                if let Some(end) = end.filter(|end| *end > start) {
+                    ui.add_space(8.0);
+                    let secs = end - start;
+                    let preview = if editor.running {
+                        format_hms(secs)
+                    } else {
+                        format_hm(secs)
+                    };
+                    ui.label(
+                        RichText::new(format!("Duration: {preview}"))
                             .size(p.small())
                             .color(p.dim),
-                        );
-                    } else {
-                        ui.label(RichText::new("End").size(p.small()).color(p.dim));
-                        ui.add_space(3.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.add_sized(
-                                [132.0, CONTROL_HEIGHT],
-                                egui::TextEdit::singleline(&mut editor.end_date)
-                                    .hint_text("YYYY-MM-DD"),
-                            );
-                            ui.add_sized(
-                                [78.0, CONTROL_HEIGHT],
-                                egui::TextEdit::singleline(&mut editor.end_time).hint_text("HH:MM"),
-                            );
-                        });
-                    }
+                    );
+                }
+            }
 
-                    // Live duration preview once both timestamps parse.
-                    let active_ref = if editor.paused {
-                        editor
-                            .entry_id
-                            .and_then(|id| {
-                                self.db
-                                    .entries
-                                    .iter()
-                                    .find(|e| e.id == id)
-                                    .and_then(|e| e.paused_at)
-                            })
-                            .unwrap_or(now)
-                    } else {
-                        now
-                    };
-                    if let Some(start) =
-                        parse_local_datetime(&editor.start_date, &editor.start_time)
-                    {
-                        let end = if editor.running {
-                            Some(active_ref)
-                        } else {
-                            parse_local_datetime(&editor.end_date, &editor.end_time)
-                        };
-                        if let Some(end) = end.filter(|end| *end > start) {
-                            ui.add_space(8.0);
-                            let secs = end - start;
-                            let preview = if editor.running {
-                                format_hms(secs)
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let save_clicked = if editing {
+                    primary_button(ui, &p, "Save changes", 0.0).clicked()
+                } else {
+                    primary_button(ui, &p, "Add entry", 0.0).clicked()
+                };
+                let cancel_clicked = button(ui, &p, "Cancel", 0.0).clicked();
+                let enter = editor.armed && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if cancel_clicked {
+                    close = true;
+                }
+                if save_clicked || enter {
+                    match editor.task_id {
+                        None => {
+                            editor.error = Some("Pick a project or subtask.".to_owned());
+                        }
+                        Some(task_id) => {
+                            let start =
+                                parse_local_datetime(&editor.start_date, &editor.start_time);
+                            let end = if editor.running {
+                                None
                             } else {
-                                format_hm(secs)
+                                parse_local_datetime(&editor.end_date, &editor.end_time)
                             };
-                            ui.label(
-                                RichText::new(format!("Duration: {preview}"))
-                                    .size(p.small())
-                                    .color(p.dim),
-                            );
-                        }
-                    }
-
-                    ui.add_space(14.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let save_clicked = if editing {
-                            primary_button(ui, &p, "Save changes", 0.0).clicked()
-                        } else {
-                            primary_button(ui, &p, "Add entry", 0.0).clicked()
-                        };
-                        let cancel_clicked = button(ui, &p, "Cancel", 0.0).clicked();
-                        let enter = editor.armed && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if cancel_clicked {
-                            close = true;
-                        }
-                        if save_clicked || enter {
-                            match editor.task_id {
-                                None => {
-                                    editor.error = Some("Pick a project or subtask.".to_owned());
-                                }
-                                Some(task_id) => {
-                                    let start = parse_local_datetime(
-                                        &editor.start_date,
-                                        &editor.start_time,
+                            match (start, editor.running, end) {
+                                (None, _, _) => {
+                                    editor.error = Some(
+                                        "Start must be YYYY-MM-DD and HH:MM (24-hour).".to_owned(),
                                     );
-                                    let end = if editor.running {
-                                        None
-                                    } else {
-                                        parse_local_datetime(&editor.end_date, &editor.end_time)
-                                    };
-                                    match (start, editor.running, end) {
-                                        (None, _, _) => {
-                                            editor.error = Some(
-                                                "Start must be YYYY-MM-DD and HH:MM (24-hour)."
-                                                    .to_owned(),
-                                            );
-                                        }
-                                        (Some(_), false, None) => {
-                                            editor.error = Some(
-                                                "End must be YYYY-MM-DD and HH:MM (24-hour)."
-                                                    .to_owned(),
-                                            );
-                                        }
-                                        (Some(start), running, end) => {
-                                            match self.save_log_entry(
-                                                editor.entry_id,
-                                                task_id,
-                                                start,
-                                                if running { None } else { end },
-                                            ) {
-                                                Ok(()) => close = true,
-                                                Err(err) => editor.error = Some(err),
-                                            }
-                                        }
+                                }
+                                (Some(_), false, None) => {
+                                    editor.error = Some(
+                                        "End must be YYYY-MM-DD and HH:MM (24-hour).".to_owned(),
+                                    );
+                                }
+                                (Some(start), running, end) => {
+                                    match self.save_log_entry(
+                                        editor.entry_id,
+                                        task_id,
+                                        start,
+                                        if running { None } else { end },
+                                    ) {
+                                        Ok(()) => close = true,
+                                        Err(err) => editor.error = Some(err),
                                     }
                                 }
                             }
                         }
-                    });
-                });
+                    }
+                }
             });
+        });
         if !close {
             editor.armed = true;
             self.log_editor = Some(editor);
@@ -1100,45 +1060,39 @@ impl TrackerApp {
         };
         let mut remove = false;
         let mut cancel = false;
-        modal_scrim(ctx);
-        egui::Area::new(egui::Id::unique("task-delete-dialog"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                modal_frame(&p).show(ui, |ui| {
-                    ui.set_width(380.0);
-                    ui.label(
-                        RichText::new(format!("Delete {kind}?"))
-                            .size(18.0 * p.text_scale)
-                            .strong(),
-                    );
-                    ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(&task.name).strong()).truncate());
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if sub_count > 0 {
-                            ui_kit::muted_tag(ui, &p, &plural(sub_count, "subtask", "subtasks"));
-                        }
-                        if entry_count > 0 {
-                            ui_kit::muted_tag(ui, &p, &plural(entry_count, "entry", "entries"));
-                            ui_kit::muted_tag(ui, &p, &format_hm(tracked));
-                        }
-                    });
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(body).size(p.small()).color(p.dim));
-                    ui.add_space(14.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if danger_confirm_button(ui, &p, &format!("Delete {kind}"), 0.0).clicked() {
-                            remove = true;
-                        }
-                        if button(ui, &p, "Cancel", 0.0).clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
+        app_modal(ctx, &p, "task-delete-dialog", |ui| {
+            ui.set_width(380.0);
+            ui.label(
+                RichText::new(format!("Delete {kind}?"))
+                    .size(18.0 * p.text_scale)
+                    .strong(),
+            );
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(&task.name).strong()).truncate());
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if sub_count > 0 {
+                    ui_kit::muted_tag(ui, &p, &plural(sub_count, "subtask", "subtasks"));
+                }
+                if entry_count > 0 {
+                    ui_kit::muted_tag(ui, &p, &plural(entry_count, "entry", "entries"));
+                    ui_kit::muted_tag(ui, &p, &format_hm(tracked));
+                }
             });
+            ui.add_space(8.0);
+            ui.label(RichText::new(body).size(p.small()).color(p.dim));
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if danger_confirm_button(ui, &p, &format!("Delete {kind}"), 0.0).clicked() {
+                    remove = true;
+                }
+                if button(ui, &p, "Cancel", 0.0).clicked() {
+                    cancel = true;
+                }
+            });
+        });
         if remove {
             self.delete_task(id);
             self.task_delete = None;
@@ -1173,59 +1127,53 @@ impl TrackerApp {
         };
         let mut remove = false;
         let mut cancel = false;
-        modal_scrim(ctx);
-        egui::Area::new(egui::Id::unique("entry-delete-dialog"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                modal_frame(&p).show(ui, |ui| {
-                    ui.set_width(360.0);
-                    ui.label(
-                        RichText::new("Remove log entry?")
-                            .size(18.0 * p.text_scale)
-                            .strong(),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(RichText::new(label).strong());
-                        ui_kit::muted_tag(
-                            ui,
-                            &p,
-                            &if active {
-                                format!(
-                                    "{} {}",
-                                    format_hms(secs),
-                                    if paused { "paused" } else { "running" }
-                                )
-                            } else {
-                                format_hm(secs)
-                            },
-                        );
-                    });
-                    ui.label(RichText::new(when).size(p.small()).color(p.dim));
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(if active {
-                            "This stops the active timer and discards the time from this entry."
-                        } else {
-                            "This session will be permanently removed from your log and totals."
-                        })
-                        .size(p.small())
-                        .color(p.dim),
-                    );
-                    ui.add_space(14.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if danger_confirm_button(ui, &p, "Remove entry", 0.0).clicked() {
-                            remove = true;
-                        }
-                        if button(ui, &p, "Cancel", 0.0).clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
+        app_modal(ctx, &p, "entry-delete-dialog", |ui| {
+            ui.set_width(360.0);
+            ui.label(
+                RichText::new("Remove log entry?")
+                    .size(18.0 * p.text_scale)
+                    .strong(),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(RichText::new(label).strong());
+                ui_kit::muted_tag(
+                    ui,
+                    &p,
+                    &if active {
+                        format!(
+                            "{} {}",
+                            format_hms(secs),
+                            if paused { "paused" } else { "running" }
+                        )
+                    } else {
+                        format_hm(secs)
+                    },
+                );
             });
+            ui.label(RichText::new(when).size(p.small()).color(p.dim));
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(if active {
+                    "This stops the active timer and discards the time from this entry."
+                } else {
+                    "This session will be permanently removed from your log and totals."
+                })
+                .size(p.small())
+                .color(p.dim),
+            );
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if danger_confirm_button(ui, &p, "Remove entry", 0.0).clicked() {
+                    remove = true;
+                }
+                if button(ui, &p, "Cancel", 0.0).clicked() {
+                    cancel = true;
+                }
+            });
+        });
         if remove {
             self.delete_log_entry(id);
             self.entry_delete = None;
@@ -2145,7 +2093,7 @@ impl eframe::App for TrackerApp {
                     ui.spacing_mut().item_spacing.x = if compact_tabs { 3.0 } else { 4.0 };
                     let tab_pad = if compact_tabs { 8.0 } else { 11.0 };
                     for (tab, label) in [
-                        (Tab::Track, "Track"),
+                        (Tab::Track, "Projects"),
                         (Tab::Log, "Log"),
                         (Tab::Stats, "Stats"),
                     ] {
@@ -2346,36 +2294,19 @@ fn modal_frame(p: &Palette) -> egui::Frame {
         })
 }
 
-fn modal_scrim(ctx: &egui::Context) {
-    let screen = ctx.content_rect();
-    let area = egui::Area::new(egui::Id::unique("modal-scrim"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min);
-    // Mark the scrim's layer as modal so widgets behind it (including a row
-    // button that still holds keyboard focus) stop receiving input and Tab
-    // focus while a dialog is open.
-    ctx.memory_mut(|m| m.set_modal_layer(area.layer()));
-    area.show(ctx, |ui| {
-        let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-        ui.painter()
-            .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
-    });
-}
-
-fn modal_scrim_clickable(ctx: &egui::Context, clicked: &mut bool) {
-    let screen = ctx.content_rect();
-    let area = egui::Area::new(egui::Id::unique("modal-scrim"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(screen.min);
-    ctx.memory_mut(|m| m.set_modal_layer(area.layer()));
-    area.show(ctx, |ui| {
-        let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-        ui.painter()
-            .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
-        if resp.clicked() {
-            *clicked = true;
-        }
-    });
+/// Centered modal dialog with a dimmed, input-blocking backdrop. Backdrop
+/// and content share one layer, so the dialog always paints and receives
+/// input above the scrim.
+fn app_modal<R>(
+    ctx: &egui::Context,
+    p: &Palette,
+    id: &str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::ModalResponse<R> {
+    egui::Modal::new(egui::Id::unique(id))
+        .backdrop_color(egui::Color32::from_black_alpha(120))
+        .frame(modal_frame(p))
+        .show(ctx, add_contents)
 }
 
 fn short_name(name: &str, max_chars: usize) -> String {
@@ -2834,6 +2765,103 @@ mod tests {
         app.rename_task(a, "Alpha renamed");
         assert_eq!(bar_state(&app).task.as_deref(), Some("Alpha renamed"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn modal_button_clicks_work_after_a_previous_modal_closed() {
+        use eframe::egui::{Event, PointerButton, Pos2, RawInput, Rect, vec2};
+        let ctx = egui::Context::default();
+        let p = Palette::fallback();
+        theme::apply(&ctx, &p);
+        let base = || {
+            let mut input = RawInput::default();
+            input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(520.0, 532.0)));
+            input
+        };
+        let run_modal = |ctx: &egui::Context,
+                         input: RawInput,
+                         id: &str,
+                         rect: &mut Rect,
+                         clicked: &mut bool| {
+            let out = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                app_modal(&ctx, &p, id, |ui| {
+                    ui.set_width(180.0);
+                    let r = primary_button(ui, &p, "Start", 0.0);
+                    *rect = r.rect;
+                    if r.clicked() {
+                        *clicked = true;
+                    }
+                });
+            });
+            out.drop_without_applying_deltas();
+        };
+        let mut rect = Rect::NOTHING;
+        let mut clicked = false;
+        // Use one modal (like the Add entry dialog), close it, then open a
+        // second one (like the Pomodoro prompt) and click its button.
+        run_modal(&ctx, base(), "entry-editor-dialog", &mut rect, &mut clicked);
+        let mut out = ctx.run_pass(base(), |_| {});
+        out.textures_delta.clear();
+        let mut out = ctx.run_pass(base(), |_| {});
+        out.textures_delta.clear();
+        rect = Rect::NOTHING;
+        clicked = false;
+        run_modal(
+            &ctx,
+            base(),
+            "pomodoro-prompt-dialog",
+            &mut rect,
+            &mut clicked,
+        );
+        // The modal settles at its centered position on the second frame.
+        run_modal(
+            &ctx,
+            base(),
+            "pomodoro-prompt-dialog",
+            &mut rect,
+            &mut clicked,
+        );
+        let pos = rect.center();
+        let mut input = base();
+        input.events.push(Event::PointerMoved(pos));
+        run_modal(
+            &ctx,
+            input,
+            "pomodoro-prompt-dialog",
+            &mut rect,
+            &mut clicked,
+        );
+        let mut input = base();
+        input.events.push(Event::PointerMoved(pos));
+        input.events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        run_modal(
+            &ctx,
+            input,
+            "pomodoro-prompt-dialog",
+            &mut rect,
+            &mut clicked,
+        );
+        let mut input = base();
+        input.events.push(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        run_modal(
+            &ctx,
+            input,
+            "pomodoro-prompt-dialog",
+            &mut rect,
+            &mut clicked,
+        );
+        assert!(clicked, "modal button did not receive the click");
     }
 
     #[test]

@@ -82,7 +82,7 @@ pub fn show(app: &mut TrackerApp, ui: &mut Ui) {
     let modal_open = app.has_modal();
 
     ui.horizontal(|ui| {
-        ui.heading("Track");
+        ui.heading("Projects");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let open = app.adding_project;

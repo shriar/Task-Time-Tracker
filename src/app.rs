@@ -1971,6 +1971,8 @@ impl eframe::App for TrackerApp {
                         &format!("{name} — tracking continues."),
                         "󱎫",
                     );
+                    #[cfg(target_os = "linux")]
+                    play_pomodoro_sound();
                 }
             }
         }
@@ -2491,6 +2493,47 @@ fn window_size_action(
             None => WindowSizeAction::Remember(size.0, size.1),
         },
     }
+}
+
+/// Short, gentle completion chime played when a pomodoro finishes.
+#[cfg(target_os = "linux")]
+const POMODORO_SOUND: &str = "/usr/share/sounds/freedesktop/stereo/complete.oga";
+
+/// Play the pomodoro completion sound detached, trying the usual desktop
+/// audio players in turn. Errors (no audio server/player) stay quiet so the
+/// timer and notification are unaffected.
+#[cfg(target_os = "linux")]
+fn play_pomodoro_sound() {
+    if !std::path::Path::new(POMODORO_SOUND).is_file() {
+        return;
+    }
+    std::thread::spawn(|| {
+        use std::process::{Command, Stdio};
+        let run = |program: &str, args: &[&str]| {
+            Command::new(program)
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        };
+        // A little below full scale so the chime stays subtle.
+        if run(
+            "paplay",
+            &[
+                "--volume=48000",
+                "--client-name=Task Time Tracker",
+                POMODORO_SOUND,
+            ],
+        ) {
+            return;
+        }
+        if run("pw-play", &["--volume=0.68", POMODORO_SOUND]) {
+            return;
+        }
+        let _ = run("mpv", &["--no-video", "--volume=65", POMODORO_SOUND]);
+    });
 }
 
 /// Send a desktop notification about a finished pomodoro, auto-dismissed after

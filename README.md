@@ -29,10 +29,11 @@ small platform differences.
 - **Pomodoro** — click the stopwatch button on any project or subtask row to
   pick a countdown length (default 25 minutes, presets 15/25/45/60, any custom
   1–180). The project is tracked while the countdown runs, with Pause /
-  Resume and Stop in the top bar. When the countdown reaches 00:00 a desktop
-  notification **"Pomodoro time is completed"** pops up for 10 seconds and
-  vanishes by itself; nothing stops — the project simply keeps being tracked
-  as a normal elapsed timer. From the CLI: `task-time-tracker pomodoro <id> [minutes]`.
+  Resume and Stop in the top bar. When the countdown reaches 00:00 a quiet
+  completion chime plays and a desktop notification **"Pomodoro time is
+  completed"** pops up for 10 seconds and vanishes by itself; nothing stops —
+  the project simply keeps being tracked as a normal elapsed timer. From the
+  CLI: `task-time-tracker pomodoro <id> [minutes]`.
 - Live elapsed counter, per-project today + average, progress bars
 - **Projects / Log / Stats** tabs, 1-day / 7-day / 30-day charts (Today /
   Last 7 days / Last 30 days), plus a time-by-project pie chart and project

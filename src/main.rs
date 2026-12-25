@@ -8,6 +8,8 @@ mod ipc;
 mod model;
 mod pomodoro;
 #[cfg(target_os = "linux")]
+mod power;
+#[cfg(target_os = "linux")]
 mod state;
 mod store;
 mod theme;

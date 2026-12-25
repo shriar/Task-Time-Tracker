@@ -83,6 +83,10 @@ small platform differences.
   remembered in `window_size.json` next to the data file and restored when the
   app starts, comes back from Hide, or is switched from tiled to floating.
   Tiled sizing is left to the compositor.
+- **Stops tracking when you step away**: locking the screen, suspending or
+  sleeping the laptop, or shutting down/restarting ends the active timer and
+  cancels any running Pomodoro countdown. Time away is never added to the
+  project.
 - Single instance: launching again (or clicking the bar timer) focuses the
   existing window.
 

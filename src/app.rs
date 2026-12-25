@@ -109,6 +109,9 @@ pub struct TrackerApp {
     pub ipc_rx: Option<std::sync::mpsc::Receiver<ipc::Command>>,
     #[cfg(target_os = "linux")]
     pub theme_rx: Option<std::sync::mpsc::Receiver<Palette>>,
+    /// Lock, suspend, and shutdown events from the session watcher.
+    #[cfg(target_os = "linux")]
+    pub power_rx: Option<std::sync::mpsc::Receiver<crate::power::PowerEvent>>,
     #[cfg(target_os = "linux")]
     pub state_path: PathBuf,
     /// When the current timer-less stretch started; `None` while a timer is
@@ -146,7 +149,12 @@ impl TrackerApp {
             db.save(&data_path);
         }
 
-        // Screenshot/testing hook: TASK_TRACKER_TAB=track|log|stats|projects
+        #[cfg(target_os = "linux")]
+        let (power_tx, power_rx) = std::sync::mpsc::channel();
+        #[cfg(target_os = "linux")]
+        crate::power::watch(cc.egui_ctx.clone(), power_tx);
+
+        // Screenshot/testing hook: TASK_TRACKER_TAB=track|log|stats
         let tab = std::env::var("TASK_TRACKER_TAB")
             .ok()
             .map(|s| match s.to_lowercase().as_str() {
@@ -197,6 +205,8 @@ impl TrackerApp {
             ipc_rx: ipc::serve(cc.egui_ctx.clone()),
             #[cfg(target_os = "linux")]
             theme_rx: theme::watch(cc.egui_ctx.clone()),
+            #[cfg(target_os = "linux")]
+            power_rx: Some(power_rx),
             #[cfg(target_os = "linux")]
             state_path: state::state_path(),
             #[cfg(target_os = "linux")]
@@ -1376,7 +1386,12 @@ impl TrackerApp {
 
     /// Stop the active timer (running or paused) and any pomodoro or break.
     pub fn stop_running(&mut self) {
-        let now = now_ts();
+        self.stop_running_at(now_ts());
+    }
+
+    /// Stop the active timer at a specific timestamp. Used by lock/sleep and
+    /// shutdown handling so time away from the machine is never counted.
+    pub fn stop_running_at(&mut self, now: i64) {
         let mut stopped = false;
         for e in self.db.entries.iter_mut().filter(|e| e.is_active()) {
             stopped |= e.stop_at(now);
@@ -1962,6 +1977,21 @@ impl eframe::App for TrackerApp {
         // Finish pomodoro phases on time, even when the window is hidden
         // (a repaint is scheduled for the phase boundary below).
         let now = now_ts();
+        // Locking the screen, suspending, or shutting down ends the active
+        // timer instead of counting time away from the computer.
+        #[cfg(target_os = "linux")]
+        if let Some(rx) = &self.power_rx {
+            let mut events = Vec::new();
+            while let Ok(event) = rx.try_recv() {
+                events.push(event);
+            }
+            for event in events {
+                self.stop_running_at(event.at.unwrap_or(now));
+                if let Some(ack) = event.ack {
+                    let _ = ack.send(());
+                }
+            }
+        }
         for event in self.advance_pomodoro(now) {
             match event {
                 PomodoroEvent::Completed { task_id } => {
@@ -2640,6 +2670,8 @@ mod tests {
             #[cfg(target_os = "linux")]
             theme_rx: None,
             #[cfg(target_os = "linux")]
+            power_rx: None,
+            #[cfg(target_os = "linux")]
             state_path: dir.join("state/state.json"),
             #[cfg(target_os = "linux")]
             idle_since: None,
@@ -2905,6 +2937,31 @@ mod tests {
             &mut clicked,
         );
         assert!(clicked, "modal button did not receive the click");
+    }
+
+    #[test]
+    fn power_stop_ends_active_timer_and_pomodoro_at_checkpoint() {
+        let (mut app, dir) = test_app("power-stop");
+        app.add_task("P", None);
+        let pid = app.db.tasks[0].id;
+        let start = 1_700_000_000;
+        let id = app.db.alloc_id();
+        app.db.entries.push(TimeEntry {
+            id,
+            task_id: pid,
+            start,
+            end: None,
+            paused_at: None,
+            paused_secs: 0,
+        });
+        app.pomodoro = Some(Pomodoro::start(pid, start, 25 * 60));
+        let stop = start + 90;
+        app.stop_running_at(stop);
+        assert_eq!(app.db.entries[0].end, Some(stop));
+        assert_eq!(app.db.entries[0].duration_secs(stop + 3600), 90);
+        assert!(app.pomodoro.is_none());
+        assert!(app.running_task_id().is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

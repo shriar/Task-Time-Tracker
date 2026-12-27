@@ -289,6 +289,11 @@ BarWidget {
     text: root.pomodoroActive
       ? (root.pomodoroPaused ? "󱫞 " : "󱎫 ") + root.pomodoroClock
       : (root.timerRunning ? root.icon + " " + root.elapsed : root.icon)
+    // While a timer or pomodoro is actively counting, the whole bar widget
+    // (icon and time) turns the theme's red so it stands out at a glance.
+    active: (root.timerRunning && !root.timerPaused)
+      || (root.pomodoroActive && !root.pomodoroPaused)
+    activeColor: Commons.Color.urgent
     dimmed: root.pomodoroActive ? root.pomodoroPaused : root.timerPaused
     tooltipText: root.pomodoroActive
       ? (root.pomodoroPaused

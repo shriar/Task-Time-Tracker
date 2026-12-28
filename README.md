@@ -58,6 +58,9 @@ small platform differences.
 - **The timer lives in the top bar** (bar widget `shriar.task-timer`):
   a small timer icon with the live `HH:MM:SS` while a timer runs, a paused
   timer glyph with the frozen time while paused, and just the icon when idle.
+  Its icon and time are blue normally, green while a Pomodoro countdown is
+  still in progress, and red once that Pomodoro time has been crossed while
+  tracking continues.
   Clicking it while a timer is active opens a popup with **Pause / Resume**,
   **Stop**, and **Open tracker**; clicking while idle opens a **recent
   projects** popup (most recently tracked first) — pick a project to start

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA: u32 = 6;
+pub const SCHEMA: u32 = 7;
 
 /// One project or subtask the bar's record-time reminder can start.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -81,6 +81,14 @@ pub struct BarState {
     /// Running pomodoro target countdown, when one is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pomodoro: Option<BarPomodoro>,
+    /// True after a pomodoro countdown has finished while its project keeps
+    /// being tracked, so the bar can show the overrun in red.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pomodoro_overrun: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl BarState {
@@ -97,6 +105,7 @@ impl BarState {
             projects: Vec::new(),
             recent: Vec::new(),
             pomodoro: None,
+            pomodoro_overrun: false,
         }
     }
 
@@ -113,12 +122,19 @@ impl BarState {
             projects,
             recent: Vec::new(),
             pomodoro: None,
+            pomodoro_overrun: false,
         }
     }
 
     /// Attach the active pomodoro target, if any.
     pub fn with_pomodoro(mut self, pomodoro: Option<BarPomodoro>) -> Self {
         self.pomodoro = pomodoro;
+        self
+    }
+
+    /// Mark that a finished pomodoro's project is still being tracked.
+    pub fn with_pomodoro_overrun(mut self, overrun: bool) -> Self {
+        self.pomodoro_overrun = overrun;
         self
     }
 
@@ -146,6 +162,7 @@ impl BarState {
             projects: Vec::new(),
             recent: Vec::new(),
             pomodoro: None,
+            pomodoro_overrun: false,
         }
     }
 
@@ -162,6 +179,7 @@ impl BarState {
             projects: Vec::new(),
             recent: Vec::new(),
             pomodoro: None,
+            pomodoro_overrun: false,
         }
     }
 }
@@ -282,6 +300,12 @@ mod tests {
         assert!(text.contains("\"totalSecs\":1500"));
         let back: BarState = serde_json::from_str(&text).unwrap();
         assert_eq!(back, focus);
+        // A finished pomodoro whose project keeps tracking carries the overrun flag.
+        let overrun = BarState::running_with_elapsed("Write docs".into(), 7, 1_700_001_500, 1_500)
+            .with_pomodoro_overrun(true);
+        let text = serde_json::to_string(&overrun).unwrap();
+        assert!(text.contains("\"pomodoroOverrun\":true"));
+        assert_eq!(serde_json::from_str::<BarState>(&text).unwrap(), overrun);
         // Schema 2 files (before the reminder and pomodoro) still parse.
         let old: BarState = serde_json::from_str(
             r#"{"schema":2,"running":false,"paused":false,"task":"A","elapsedSecs":5}"#,
@@ -290,6 +314,7 @@ mod tests {
         assert!(old.idle_since.is_none());
         assert!(old.projects.is_empty());
         assert!(old.pomodoro.is_none());
+        assert!(!old.pomodoro_overrun);
         // A second write replaces the file and leaves no stale temp files.
         let idle = BarState::idle();
         write_atomic(&path, &serde_json::to_string(&idle).unwrap()).unwrap();

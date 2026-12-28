@@ -29,6 +29,15 @@ BarWidget {
   property int pomodoroRemaining: 0
   property int pomodoroTotal: 0
   property bool pomodoroPaused: false
+  // True after a Pomodoro's countdown finished while its project keeps being
+  // tracked, so the bar can show the overrun in red.
+  property bool pomodoroOverrun: false
+
+  // Bar timer colours: blue normally, green while a Pomodoro countdown is
+  // still in progress, red once that Pomodoro time has been crossed.
+  readonly property color normalColor: Commons.Color.accent
+  readonly property color pomodoroColor: "#9ece6a"
+  readonly property color overrunColor: Commons.Color.urgent
 
   // Record-time reminder: after `reminderDelaySecs` with no timer running, a
   // small popup opens from the bar listing active projects to start (or to
@@ -166,6 +175,7 @@ BarWidget {
       parsed = null
     }
     root.applyPomodoro(parsed)
+    root.pomodoroOverrun = !!(parsed && parsed.running === true && parsed.pomodoroOverrun === true)
     if (parsed && parsed.running === true) {
       root.taskName = typeof parsed.task === "string" ? parsed.task : ""
       root.timerPaused = parsed.paused === true
@@ -240,6 +250,7 @@ BarWidget {
     root.projects = []
     root.recentProjects = []
     root.promptedFor = -1
+    root.pomodoroOverrun = false
     root.applyPomodoro(null)
     root.close()
   }
@@ -289,11 +300,11 @@ BarWidget {
     text: root.pomodoroActive
       ? (root.pomodoroPaused ? "󱫞 " : "󱎫 ") + root.pomodoroClock
       : (root.timerRunning ? root.icon + " " + root.elapsed : root.icon)
-    // While a timer or pomodoro is actively counting, the whole bar widget
-    // (icon and time) turns the theme's red so it stands out at a glance.
-    active: (root.timerRunning && !root.timerPaused)
-      || (root.pomodoroActive && !root.pomodoroPaused)
-    activeColor: Commons.Color.urgent
+    // The whole bar widget (icon and time) is blue normally, green during a
+    // Pomodoro countdown, and red once that Pomodoro time has been crossed.
+    foreground: root.normalColor
+    active: root.pomodoroActive || root.pomodoroOverrun
+    activeColor: root.pomodoroOverrun ? root.overrunColor : root.pomodoroColor
     dimmed: root.pomodoroActive ? root.pomodoroPaused : root.timerPaused
     tooltipText: root.pomodoroActive
       ? (root.pomodoroPaused

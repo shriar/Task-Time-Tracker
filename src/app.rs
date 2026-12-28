@@ -86,6 +86,8 @@ pub struct TrackerApp {
     pub focus_sub: bool,
     /// Running pomodoro focus block or its break, if any.
     pub pomodoro: Option<Pomodoro>,
+    /// True after a pomodoro's time is crossed while tracking continues.
+    pub pomodoro_overrun: bool,
     pub pomodoro_prompt: Option<PomodoroPrompt>,
     /// Minutes the user chose last time; the prompt starts pre-filled with it.
     pub last_pomodoro_mins: u32,
@@ -186,6 +188,7 @@ impl TrackerApp {
             focus_rename: false,
             focus_sub: false,
             pomodoro: None,
+            pomodoro_overrun: false,
             pomodoro_prompt: None,
             last_pomodoro_mins: DEFAULT_MINS,
             palette,
@@ -333,7 +336,8 @@ impl TrackerApp {
                 state::BarState::idle_with_projects(since, self.bar_projects())
                     .with_recent(self.bar_recent())
             }
-        };
+        }
+        .with_pomodoro_overrun(self.pomodoro_overrun);
         if let Err(err) = state::write_state_to(&self.state_path, &state) {
             eprintln!("task-time-tracker: could not write bar state: {err}");
         }
@@ -1257,6 +1261,7 @@ impl TrackerApp {
             e.stop_at(now);
         }
         self.pomodoro = None;
+        self.pomodoro_overrun = false;
         let id = self.db.alloc_id();
         self.db.entries.push(TimeEntry {
             id,
@@ -1289,6 +1294,7 @@ impl TrackerApp {
             paused_secs: 0,
         });
         self.pomodoro = Some(Pomodoro::start(task_id, now, focus_secs));
+        self.pomodoro_overrun = false;
         self.last_pomodoro_mins = (focus_secs / 60) as u32;
         self.persist();
     }
@@ -1342,6 +1348,7 @@ impl TrackerApp {
             return Vec::new();
         }
         self.pomodoro = None;
+        self.pomodoro_overrun = true;
         self.persist();
         vec![PomodoroEvent::Completed { task_id: p.task_id }]
     }
@@ -1400,6 +1407,7 @@ impl TrackerApp {
             stopped = true;
         }
         if stopped {
+            self.pomodoro_overrun = false;
             self.persist();
         }
     }
@@ -1446,6 +1454,7 @@ impl TrackerApp {
                 stopped = true;
             }
             if stopped {
+                self.pomodoro_overrun = false;
                 self.persist();
             }
         }
@@ -1468,9 +1477,17 @@ impl TrackerApp {
                 .map(|t| t.id),
         );
         self.db.tasks.retain(|t| !ids.contains(&t.id));
+        let active_removed = self
+            .db
+            .entries
+            .iter()
+            .any(|e| e.is_active() && ids.contains(&e.task_id));
         self.db.entries.retain(|e| !ids.contains(&e.task_id));
         if self.pomodoro.is_some_and(|p| ids.contains(&p.task_id)) {
             self.pomodoro = None;
+        }
+        if active_removed {
+            self.pomodoro_overrun = false;
         }
         if self.sub_for == Some(id) {
             self.sub_for = None;
@@ -2650,6 +2667,7 @@ mod tests {
             focus_rename: false,
             focus_sub: false,
             pomodoro: None,
+            pomodoro_overrun: false,
             pomodoro_prompt: None,
             last_pomodoro_mins: DEFAULT_MINS,
             palette: Palette::fallback(),
@@ -3177,6 +3195,7 @@ mod tests {
         let events = app.advance_pomodoro(p.ends_at);
         assert_eq!(events, vec![PomodoroEvent::Completed { task_id: pid }]);
         assert!(app.pomodoro.is_none());
+        assert!(app.pomodoro_overrun);
         let entry = app.db.entries.last().unwrap();
         assert_eq!(entry.end, None);
         assert!(entry.is_running());
@@ -3186,6 +3205,7 @@ mod tests {
         let st = bar_state(&app);
         assert!(st.running);
         assert!(st.pomodoro.is_none());
+        assert!(st.pomodoro_overrun);
         assert!(st.elapsed_secs.is_some());
         // Advancing again is a no-op once the target is gone.
         assert!(app.advance_pomodoro(p.ends_at + 30).is_empty());
@@ -3193,6 +3213,8 @@ mod tests {
         // The timer still stops normally afterwards.
         app.stop_running();
         assert!(app.running_task_id().is_none());
+        assert!(!app.pomodoro_overrun);
+        assert!(!bar_state(&app).pomodoro_overrun);
         assert!(app.db.entries.last().unwrap().end.is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
